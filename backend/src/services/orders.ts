@@ -1,4 +1,4 @@
-import type { OrderStatus, Prisma } from '@prisma/client';
+import type { OrderStatus, PaymentStatus, Prisma } from '@prisma/client';
 import { prisma, type Tx } from '../lib/prisma.js';
 import { logger } from '../lib/logger.js';
 import { conflict, notFound, unprocessable } from '../lib/errors.js';
@@ -172,6 +172,26 @@ function riderView(r: FullOrder['pickupRider']) {
  *   vendorHandoverOtp   -> vendor shows, delivery rider enters
  *   customerDeliveryOtp -> customer shows, delivery rider enters
  */
+/**
+ * The delivery OTP is what the customer reads out to release the clean laundry,
+ * so it is also the lever that makes sure a cash order gets paid.
+ *
+ * Paid upfront ("Pay Now") -> the customer has it as soon as the order is ready.
+ * Pay on delivery -> withheld until the payment is recorded as settled, so the
+ * rider collects the money first and the customer then releases the laundry.
+ *
+ * Decided here, on the server. Hiding it in the app would only hide it from
+ * honest customers: the value would still be sitting in the API response.
+ */
+export function customerDeliveryOtpFor(o: { paymentStatus: PaymentStatus; customerDeliveryOtp: string }): string | null {
+  return o.paymentStatus === 'PAID' ? o.customerDeliveryOtp : null;
+}
+
+/** Why the delivery OTP is not visible yet, for the app to explain. */
+export function deliveryOtpBlockedReason(o: { paymentStatus: PaymentStatus }): string | null {
+  return o.paymentStatus === 'PAID' ? null : 'Complete the payment to reveal your handover OTP.';
+}
+
 export function serializeOrder(o: FullOrder, viewer: Viewer) {
   const activeRider = o.status === 'READY' || o.status === 'OUT_FOR_DELIVERY' || o.status === 'DELIVERED' ? o.deliveryRider : o.pickupRider;
   const base = {
@@ -248,7 +268,8 @@ export function serializeOrder(o: FullOrder, viewer: Viewer) {
       const c = cancellation(o);
       return {
         ...base,
-        otps: { pickup: o.customerPickupOtp, delivery: o.customerDeliveryOtp },
+        otps: { pickup: o.customerPickupOtp, delivery: customerDeliveryOtpFor(o) },
+        deliveryOtpBlockedReason: deliveryOtpBlockedReason(o),
         tracking: trackingSteps(o.status),
         // the app hides the Cancel button when this is false
         canCancel: c.canCancel,

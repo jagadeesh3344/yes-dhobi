@@ -103,6 +103,10 @@ export async function createOrder(input: CreateOrderInput) {
     pickupDate: input.pickupDate,
     promoCode: input.promoCode,
     customerId: customer.id,
+    // Decides prepaid-only coupons. This is the call that matters: the cart can
+    // show a coupon before a payment method is picked, but the order is where
+    // the discount is actually granted.
+    paymentMethod: input.paymentMethod,
   });
   if (input.promoCode && quote.promoError) throw unprocessable(quote.promoError, { field: 'promoCode' });
 

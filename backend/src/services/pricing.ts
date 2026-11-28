@@ -1,5 +1,5 @@
 import dayjs from 'dayjs';
-import type { Promotion, SurchargeRule } from '@prisma/client';
+import type { PaymentMethod, Promotion, SurchargeRule } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { badRequest, unprocessable } from '../lib/errors.js';
 import { round2 } from '../lib/utils.js';
@@ -17,6 +17,8 @@ export interface QuoteInput {
   pickupDate: Date;
   promoCode?: string | null;
   customerId?: string;
+  /** How the customer intends to pay. Some coupons are prepaid-only. */
+  paymentMethod?: PaymentMethod | null;
 }
 
 export interface QuoteLine {
@@ -78,7 +80,7 @@ function surchargeApplies(rule: SurchargeRule, ctx: { isExpress: boolean; pickup
 
 export async function validatePromotion(
   code: string,
-  ctx: { subtotal: number; deliveryFee: number; customerId?: string },
+  ctx: { subtotal: number; deliveryFee: number; customerId?: string; paymentMethod?: PaymentMethod | null },
 ): Promise<{ promo: Promotion; discount: number } | { error: string }> {
   const promo = await prisma.promotion.findUnique({ where: { code: code.trim().toUpperCase() } });
   if (!promo || !promo.isActive) return { error: 'Invalid coupon code' };
@@ -87,6 +89,15 @@ export async function validatePromotion(
   if (promo.validUntil < now) return { error: 'This coupon has expired' };
   if (promo.maxUses != null && promo.usedCount >= promo.maxUses) return { error: 'This coupon has been fully redeemed' };
   if (ctx.subtotal < Number(promo.minOrder)) return { error: `Minimum order of ₹${Number(promo.minOrder)} required` };
+
+  // Prepaid-only coupons are not redeemable on a cash order. When the caller
+  // has not said how the customer will pay (the cart asks for a quote before
+  // the payment method is chosen) the coupon is shown as available and this is
+  // checked again when the order is actually placed, which is the point that
+  // decides it.
+  if (promo.prepaidOnly && ctx.paymentMethod === 'COD') {
+    return { error: 'This coupon is only valid when you pay now, not on delivery' };
+  }
 
   if (ctx.customerId) {
     const [uses, orders] = await Promise.all([
@@ -170,7 +181,7 @@ export async function buildQuote(input: QuoteInput): Promise<Quote> {
   let promo: Quote['promo'] = null;
   let promoError: string | null = null;
   if (input.promoCode) {
-    const result = await validatePromotion(input.promoCode, { subtotal, deliveryFee, customerId: input.customerId });
+    const result = await validatePromotion(input.promoCode, { subtotal, deliveryFee, customerId: input.customerId, paymentMethod: input.paymentMethod });
     if ('error' in result) promoError = result.error;
     else {
       discount = result.discount;

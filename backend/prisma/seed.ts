@@ -350,9 +350,33 @@ async function main() {
     { code: 'FIRST20', title: '20% Off', type: 'PERCENTAGE' as const, discountValue: 20, maxDiscount: 100, minOrder: 149, maxUses: null, firstOrderOnly: false, description: 'Flat 20% off on orders above ₹149.' },
     { code: 'FLAT100', title: '₹100 Off Dry Cleaning', type: 'FLAT' as const, discountValue: 100, minOrder: 499, maxUses: 500, firstOrderOnly: false, description: '₹100 off on orders above ₹499.' },
     { code: 'FREEDEL', title: 'Free Delivery', type: 'FREE_DELIVERY' as const, discountValue: 0, minOrder: 0, maxUses: null, firstOrderOnly: false, description: 'No delivery fee on any order.' },
+    // Prepaid promotion. `title` is the advertised line and `discountValue` is
+    // what is actually taken off, so the two can be set independently.
+    //
+    // NOTE for whoever owns the marketing copy: the brief asked for this to be
+    // advertised as "up to 10% OFF" while always giving 7.5%. Nobody can reach
+    // 10%, and India's CCPA guidelines on misleading advertisements expect an
+    // "up to" claim to be achievable by a real customer. Either raise
+    // discountValue to 10, or change the title to state 7.5% - the title is
+    // just this string.
+    {
+      code: 'PAYNOW10',
+      title: 'Use this coupon to get up to 10% OFF',
+      type: 'PERCENTAGE' as const,
+      discountValue: 7.5,
+      minOrder: 299,
+      maxUses: null,
+      firstOrderOnly: false,
+      prepaidOnly: true,
+      description: 'Pay now on orders of ₹299 or more and save 7.5%.',
+    },
   ];
   for (const p of promos) {
-    await prisma.promotion.upsert({ where: { code: p.code }, update: { title: p.title, description: p.description }, create: { ...p, perUserLimit: p.firstOrderOnly ? 1 : 5, validUntil: year } });
+    await prisma.promotion.upsert({
+      where: { code: p.code },
+      update: { title: p.title, description: p.description, discountValue: p.discountValue, minOrder: p.minOrder, prepaidOnly: ('prepaidOnly' in p ? p.prepaidOnly : false) },
+      create: { ...p, perUserLimit: p.firstOrderOnly ? 1 : 5, validUntil: year },
+    });
   }
 
   if ((await prisma.surchargeRule.count()) === 0) {

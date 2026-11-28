@@ -6,7 +6,7 @@ import { notFound } from '../../lib/errors.js';
 import { distanceKm } from '../../lib/utils.js';
 import { requireCustomer } from '../../middleware/auth.js';
 import { buildQuote, validatePromotion } from '../../services/pricing.js';
-import { cancellation, loadOrder, orderInclude, serializeOrder, trackingSteps } from '../../services/orders.js';
+import { cancellation, customerDeliveryOtpFor, deliveryOtpBlockedReason, loadOrder, orderInclude, serializeOrder, trackingSteps } from '../../services/orders.js';
 import { createOrder, customerCancelOrder, rateOrder, statusWhere } from './orders.service.js';
 import { getSettings } from '../../services/settings.js';
 
@@ -40,9 +40,23 @@ ordersRouter.post(
 ordersRouter.post(
   '/validate-coupon',
   asyncHandler(async (req, res) => {
-    const body = parseBody(z.object({ code: z.string().min(2), items: itemsSchema, isExpress: z.boolean().optional() }), req.body);
+    const body = parseBody(
+      z.object({
+        code: z.string().min(2),
+        items: itemsSchema,
+        isExpress: z.boolean().optional(),
+        /** lets the cart check a prepaid-only coupon before placing the order */
+        paymentMethod: z.enum(['UPI', 'CARD', 'COD', 'WALLET']).optional(),
+      }),
+      req.body,
+    );
     const quote = await buildQuote({ items: body.items, isExpress: body.isExpress, pickupDate: new Date() });
-    const result = await validatePromotion(body.code, { subtotal: quote.subtotal, deliveryFee: quote.deliveryFee, customerId: req.user!.customerId });
+    const result = await validatePromotion(body.code, {
+      subtotal: quote.subtotal,
+      deliveryFee: quote.deliveryFee,
+      customerId: req.user!.customerId,
+      paymentMethod: body.paymentMethod,
+    });
     if ('error' in result) res.status(422).json({ valid: false, message: result.error, error: { code: 'INVALID_COUPON', message: result.error } });
     else res.json({ valid: true, code: result.promo.code, title: result.promo.title, discount: result.discount, total: Math.max(0, quote.total - result.discount) });
   }),
@@ -131,7 +145,10 @@ ordersRouter.get(
       tracking: trackingSteps(order.status),
       rider: s.rider,
       deliveryEta: s.deliveryEta,
-      otps: { pickup: order.customerPickupOtp, delivery: order.customerDeliveryOtp },
+      // Same rule as the order view: a cash order only reveals the handover
+      // OTP once it has been paid for.
+      otps: { pickup: order.customerPickupOtp, delivery: customerDeliveryOtpFor(order) },
+      deliveryOtpBlockedReason: deliveryOtpBlockedReason(order),
       canCancel: cancel.canCancel,
       cancelBlockedReason: cancel.reason,
       map: {

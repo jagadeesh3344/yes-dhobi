@@ -55,6 +55,14 @@ async function loginVendor(phone: string) {
 
 /** Put the three seeded riders online at known coordinates so ranking is deterministic. */
 async function resetRiders() {
+  // Only the riders this test owns may be online. The seed has grown riders in
+  // other cities, and when none of them is inside the search radius the
+  // waterfall widens to every rider rather than giving up, so a rider 500 km
+  // away was picking up the cascade after this test's three had declined.
+  await prisma.rider.updateMany({
+    where: { id: { notIn: Object.values(riderIds) as string[] } },
+    data: { availability: 'OFFLINE' },
+  });
   for (const r of RIDERS) {
     await prisma.rider.update({
       where: { id: riderIds[r.phone]! },

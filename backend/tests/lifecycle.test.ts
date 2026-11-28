@@ -94,18 +94,39 @@ describe('order lifecycle', () => {
     expect(quote.body.subtotal).toBe(200);
     expect(quote.body.discount).toBe(40);
     expect(quote.body.promo.code).toBe('FIRSTORDER');
-    expect(quote.body.deliveryFee).toBe(0); // above free-pickup threshold
+
+    // Delivery is free only above the platform threshold, which is a setting
+    // and has changed before. Assert the rule, not a number that goes stale.
+    const config = await api().get('/api/v1/catalog/config');
+    expect(config.status).toBe(200);
+    const expectedFee = quote.body.subtotal >= config.body.minOrderForFreePickup ? 0 : config.body.deliveryFee;
+    expect(quote.body.deliveryFee).toBe(expectedFee);
   });
 
   it('places the order, auto-selects a vendor and dispatches a pickup offer', async () => {
     const addr = (await api().get('/api/v1/customers/me/addresses').set(auth(customerToken))).body.data[0];
+    const items = [{ code: 'wi_1', quantity: 2 }, { code: 'wf_5', quantity: 1 }];
+
+    // A seeded surcharge rule adds a flat fee for a Sunday pickup, so a plain
+    // "tomorrow" made this test fail every Saturday. Skip Sunday.
+    const pickup = new Date(Date.now() + 86400_000);
+    if (pickup.getDay() === 0) pickup.setDate(pickup.getDate() + 1);
+    const pickupDate = pickup.toISOString();
+
+    // What the customer was quoted for this exact basket and date.
+    const quote = await api()
+      .post('/api/v1/orders/quote')
+      .set(auth(customerToken))
+      .send({ items, pickupDate, promoCode: 'FIRSTORDER' });
+    expect(quote.status).toBe(200);
+
     const res = await api()
       .post('/api/v1/orders')
       .set(auth(customerToken))
       .send({
-        items: [{ code: 'wi_1', quantity: 2 }, { code: 'wf_5', quantity: 1 }],
+        items,
         addressId: addr.id,
-        pickupDate: new Date(Date.now() + 86400_000).toISOString(),
+        pickupDate,
         pickupSlot: '6-8 PM',
         promoCode: 'FIRSTORDER',
         paymentMethod: 'COD',
@@ -114,7 +135,8 @@ describe('order lifecycle', () => {
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('PENDING_PICKUP');
     expect(res.body.orderNumber).toMatch(/^YD-\d+$/);
-    expect(res.body.pricing.total).toBe(160);
+    // The real invariant: the order is charged exactly what it was quoted.
+    expect(res.body.pricing.total).toBe(quote.body.total);
     // a laundry partner is matched only after a rider accepts (waterfall)
     expect(res.body.vendor).toBeNull();
     expect(res.body.otps.pickup).toMatch(/^\d{4}$/);
@@ -166,6 +188,19 @@ describe('order lifecycle', () => {
     const res = await api().post(`/api/v1/riders/me/orders/${orderId}/confirm-pickup`).set(auth(riderToken)).send({ otp: customerPickupOtp });
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('PICKED_UP');
+
+    // The laundry partner has to be told the rider is on the way to them.
+    // Only the customer used to be notified, so the shop had nothing to fetch
+    // and learned about it only by polling the order list.
+    const order = await prisma.order.findUnique({ where: { id: orderId }, include: { vendor: true } });
+    expect(order?.vendor?.userId).toBeTruthy();
+    const vendorNote = await prisma.notification.findFirst({
+      where: { userId: order!.vendor!.userId, type: 'ORDER' },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(vendorNote).toBeTruthy();
+    expect(vendorNote!.message).toMatch(/on the way to your shop/i);
+    expect((vendorNote!.data as { status?: string } | null)?.status).toBe('PICKED_UP');
   });
 
   it('rider drops at the vendor with the vendor OTP -> IN_LAUNDRY and earns the pickup payout', async () => {

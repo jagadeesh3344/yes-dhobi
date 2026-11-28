@@ -353,6 +353,29 @@ const CUSTOMER_MESSAGES: Partial<Record<OrderStatus, string>> = {
   CANCELLED: 'Your order has been cancelled.',
 };
 
+/**
+ * What the laundry partner needs to hear about, in their own terms.
+ *
+ * Only the customer used to be notified of a status change. The shop was sent
+ * an `order:updated` socket event and nothing else, so a partner app that is
+ * polling (or backgrounded) had no way to learn that the rider had collected
+ * the clothes and was on the way to them. PICKED_UP is the one that matters
+ * most: it is the shop's cue to expect a drop-off.
+ */
+const VENDOR_MESSAGES: Partial<Record<OrderStatus, string>> = {
+  PICKED_UP: 'The rider has collected the clothes and is on the way to your shop.',
+  IN_LAUNDRY: 'The order has been dropped off at your shop.',
+  OUT_FOR_DELIVERY: 'The delivery rider has collected this order from your shop.',
+  DELIVERED: 'This order has been delivered to the customer.',
+  CANCELLED: 'This order has been cancelled.',
+};
+
+/** What the rider currently holding a leg of the order needs to hear about. */
+const RIDER_MESSAGES: Partial<Record<OrderStatus, string>> = {
+  READY: 'The order is washed, packed and ready for collection.',
+  CANCELLED: 'This order has been cancelled.',
+};
+
 // ---------------------------------------------------------------------------
 // Transition
 // ---------------------------------------------------------------------------
@@ -482,14 +505,27 @@ export async function transitionOrder(orderId: string, next: OrderStatus, opts: 
     );
   }
 
-  const msg = CUSTOMER_MESSAGES[next];
-  if (msg) {
-    await notifyUser(o.customer.userId, {
-      title: `Order ${o.orderNumber}: ${STATUS_LABEL[next]}`,
-      message: msg,
-      type: 'ORDER',
-      data: { orderId: o.id, status: next },
-    });
-  }
+  // Tell everyone attached to the order, not just the customer. A missing
+  // notification here is why a laundry partner never heard that the rider was
+  // on the way: the socket event went out, but nothing was written for a client
+  // that is polling or asleep to pick up.
+  const title = `Order ${o.orderNumber}: ${STATUS_LABEL[next]}`;
+  const payload = { orderId: o.id, status: next } as const;
+  const sent = new Set<string>();
+
+  const tell = async (userId: string | null | undefined, message: string | undefined) => {
+    if (!userId || !message || sent.has(userId)) return;
+    sent.add(userId);
+    await notifyUser(userId, { title, message, type: 'ORDER', data: payload });
+  };
+
+  await tell(o.customer.userId, CUSTOMER_MESSAGES[next]);
+  await tell(o.vendor?.userId, VENDOR_MESSAGES[next]);
+
+  // The rider who should act on this status, if any: READY is for whoever is
+  // delivering, everything else concerns the rider on the current leg.
+  const riderUserId = next === 'READY' ? o.deliveryRider?.userId : (o.pickupRider?.userId ?? o.deliveryRider?.userId);
+  await tell(riderUserId, RIDER_MESSAGES[next]);
+
   return o;
 }

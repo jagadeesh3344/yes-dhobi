@@ -172,7 +172,12 @@ function riderView(r: FullOrder['pickupRider']) {
  *   vendorHandoverOtp   -> vendor shows, delivery rider enters
  *   customerDeliveryOtp -> customer shows, delivery rider enters
  */
-export function serializeOrder(o: FullOrder, viewer: Viewer) {
+/**
+ * @param viewerRiderId the rider asking, when `viewer` is 'rider'. Used to work
+ * out what this particular rider earns on this order: `payout` carries both
+ * legs, which is not something a rider can resolve on their own.
+ */
+export function serializeOrder(o: FullOrder, viewer: Viewer, viewerRiderId?: string | null) {
   const activeRider = o.status === 'READY' || o.status === 'OUT_FOR_DELIVERY' || o.status === 'DELIVERED' ? o.deliveryRider : o.pickupRider;
   const base = {
     id: o.id,
@@ -261,14 +266,33 @@ export function serializeOrder(o: FullOrder, viewer: Viewer) {
         otps: { riderDrop: o.vendorDropOtp, riderHandover: o.vendorHandoverOtp },
         payout: o.vendorEarning,
       };
-    case 'rider':
+    case 'rider': {
+      // What this rider earns on this order. A rider who runs both legs earns
+      // both; otherwise only the leg they hold. Without this the apps had to
+      // guess from `payout`, which carries both legs regardless of who is
+      // asking, and the partner app was printing the whole object.
+      const onPickup = Boolean(viewerRiderId) && o.pickupRiderId === viewerRiderId;
+      const onDelivery = Boolean(viewerRiderId) && o.deliveryRiderId === viewerRiderId;
+      const myPayout =
+        onPickup && onDelivery
+          ? Number(o.riderPickupPayout) + Number(o.riderDeliveryPayout)
+          : onPickup
+            ? Number(o.riderPickupPayout)
+            : onDelivery
+              ? Number(o.riderDeliveryPayout)
+              : null;
+
       return {
         ...base,
+        // kept for older app builds that read the two legs directly
         payout: {
           pickup: o.riderPickupPayout,
           delivery: o.riderDeliveryPayout,
         },
+        myPayout,
+        myLegs: { pickup: onPickup, delivery: onDelivery },
       };
+    }
     case 'admin':
       return {
         ...base,
@@ -326,16 +350,17 @@ export async function addEvent(
 export async function broadcastOrder(orderId: string) {
   const o = await loadOrder(orderId);
   const sent = new Set<string>();
-  const once = (userId: string | undefined, viewer: Viewer) => {
+  const once = (userId: string | undefined, viewer: Viewer, viewerRiderId?: string | null) => {
     if (!userId || sent.has(userId)) return;
     sent.add(userId);
-    realtime.toUser(userId, 'order:updated', serializeOrder(o, viewer));
+    realtime.toUser(userId, 'order:updated', serializeOrder(o, viewer, viewerRiderId));
   };
 
   once(o.customer.userId, 'customer');
   once(o.vendor?.userId, 'vendor');
-  once(o.pickupRider?.userId, 'rider');
-  once(o.deliveryRider?.userId, 'rider');
+  // each rider is sent their own view, so myPayout is theirs
+  once(o.pickupRider?.userId, 'rider', o.pickupRiderId);
+  once(o.deliveryRider?.userId, 'rider', o.deliveryRiderId);
   realtime.toAdmins('order:updated', serializeOrder(o, 'admin'));
   return o;
 }

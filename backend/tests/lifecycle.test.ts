@@ -189,6 +189,13 @@ describe('order lifecycle', () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('PICKED_UP');
 
+    // What THIS rider earns on this order. `payout` carries both legs, which a
+    // rider cannot resolve on their own - the partner app was printing the
+    // whole object onto the screen.
+    expect(res.body.myLegs).toEqual({ pickup: true, delivery: false });
+    expect(typeof res.body.myPayout).toBe('number');
+    expect(res.body.myPayout).toBe(Number(res.body.payout.pickup));
+
     // The laundry partner has to be told the rider is on the way to them.
     // Only the customer used to be notified, so the shop had nothing to fetch
     // and learned about it only by polling the order list.

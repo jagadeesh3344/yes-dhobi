@@ -549,6 +549,7 @@ model Order {
   tickets        SupportTicket[]
   redemptions    PromotionRedemption[]
   messages       OrderMessage[]
+  garmentTags    GarmentTag[]
 
   @@index([customerId, createdAt])
   @@index([vendorId, status])
@@ -618,6 +619,28 @@ model OrderMessage {
   sender User  @relation(fields: [senderUserId], references: [id])
 
   @@index([orderId, thread, createdAt])
+}
+
+model GarmentTag {
+  id          String    @id @default(cuid())
+  orderId     String
+  orderItemId String?
+  tagId       String
+  serviceCode String
+  serviceName String
+  itemName    String
+  pieceNumber Int
+  totalPieces Int
+  rackSlot    String?
+  isTagged    Boolean   @default(false)
+  taggedAt    DateTime?
+  printedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, tagId])
+  @@index([orderId, serviceCode, pieceNumber])
 }
 
 enum RequestLeg {

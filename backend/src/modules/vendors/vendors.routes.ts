@@ -14,6 +14,7 @@ import { acceptVendorRequest, activeVendorRequest, declineVendorRequest, seriali
 import { earningsSummary, partyBalance } from '../../services/ledger.js';
 import { notifyAdmins } from '../../services/notifications.js';
 import { requestPayout } from '../payouts/payouts.service.js';
+import { ensureOrderTags, markAllGarmentTags, markGarmentTag, recordGarmentTagPrints } from '../../services/tags.js';
 import { registerVendor, vendorRegistrationSchema } from './registration.js';
 
 export const vendorsRouter = Router();
@@ -354,6 +355,42 @@ vendorsRouter.post(
     // Awaited, so the shop's response always reflects a live search.
     const notified = await startRiderDispatch(order.id, 'DELIVERY');
     res.json({ ...serializeOrder(await loadOrder(order.id), 'vendor'), ridersNotified: notified, isRiderBooked: false });
+  }),
+);
+
+// ---- Garment Tagging --------------------------------------------------------
+
+vendorsRouter.get(
+  '/me/orders/:id/tags',
+  asyncHandler(async (req, res) => {
+    const o = await vendorOrder(req.params.id!, req.user!.vendorId!);
+    res.json(await ensureOrderTags(o.id));
+  }),
+);
+
+vendorsRouter.post(
+  '/me/orders/:id/tags/mark-all',
+  asyncHandler(async (req, res) => {
+    const o = await vendorOrder(req.params.id!, req.user!.vendorId!);
+    res.json(await markAllGarmentTags(o.id));
+  }),
+);
+
+vendorsRouter.post(
+  '/me/orders/:id/tags/print',
+  asyncHandler(async (req, res) => {
+    const { tagIds } = parseBody(z.object({ tagIds: z.array(z.string()).optional() }), req.body ?? {});
+    const o = await vendorOrder(req.params.id!, req.user!.vendorId!);
+    res.json(await recordGarmentTagPrints(o.id, tagIds));
+  }),
+);
+
+vendorsRouter.post(
+  '/me/orders/:id/tags/:tagId/tag',
+  asyncHandler(async (req, res) => {
+    const { rackSlot } = parseBody(z.object({ rackSlot: z.string().max(80).optional() }), req.body ?? {});
+    const o = await vendorOrder(req.params.id!, req.user!.vendorId!);
+    res.json(await markGarmentTag(o.id, req.params.tagId!, rackSlot));
   }),
 );
 

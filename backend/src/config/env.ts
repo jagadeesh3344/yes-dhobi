@@ -72,7 +72,7 @@ const schema = z.object({
    * this has to be short enough to try several shops inside that minute - at
    * the old 90 seconds a single unresponsive shop blew the whole budget.
    */
-  VENDOR_REQUEST_TTL_SECONDS: z.coerce.number().default(20),
+  VENDOR_REQUEST_TTL_SECONDS: z.coerce.number().default(50),
   /**
    * How long the partner search may run before admins are told it is late.
    * The cascade keeps going; this only raises a flag so ops can step in.

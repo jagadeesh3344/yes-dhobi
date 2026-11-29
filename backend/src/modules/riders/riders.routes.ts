@@ -10,7 +10,7 @@ import { requireRider } from '../../middleware/auth.js';
 import { materializeDocuments } from '../../services/storage.js';
 import { notifyAdmins, notifyUser } from '../../services/notifications.js';
 import { addEvent, broadcastOrder, hasReached, loadOrder, orderInclude, serializeOrder, transitionOrder } from '../../services/orders.js';
-import { acceptRequest, declineRequest, serializeRequest } from '../../services/dispatch.js';
+import { acceptRequest, cancelRiderAssignment, declineRequest, serializeRequest } from '../../services/dispatch.js';
 import { earningsSummary, partyBalance } from '../../services/ledger.js';
 import { realtime } from '../../realtime/socket.js';
 import { requestPayout } from '../payouts/payouts.service.js';
@@ -322,6 +322,22 @@ ridersRouter.get(
   '/me/orders/:id',
   asyncHandler(async (req, res) => {
     res.json(serializeOrder(await riderOrder(req.params.id!, req.user!.riderId!), 'rider', req.user!.riderId));
+  }),
+);
+
+/**
+ * Assigned rider cancels/releases an order before pickup/delivery handoff.
+ * Immediately triggers reassignment to the next nearest available rider.
+ */
+ridersRouter.post(
+  '/me/orders/:id/cancel',
+  asyncHandler(async (req, res) => {
+    const body = parseBody(z.object({ reason: z.string().max(300).optional() }), req.body ?? {});
+    const result = await cancelRiderAssignment(req.params.id!, req.user!.riderId!, body.reason);
+    res.json({
+      order: serializeOrder(result.order, 'rider', req.user!.riderId),
+      candidatesNotified: result.candidatesNotified,
+    });
   }),
 );
 

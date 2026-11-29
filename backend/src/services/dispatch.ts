@@ -435,13 +435,15 @@ async function offerNext(dispatchId: string): Promise<boolean> {
     scheduleOfferExpiry(dispatch.id, req.id, 'VENDOR', ttl);
 
     realtime.toUser(vendor.userId, 'vendor_request:new', serializeVendorRequest(req));
-    await notifyUser(vendor.userId, {
-      title: 'New order request',
-      message: `${order.customer.user.name} • ${order.itemsCount} items • ${order.serviceSummary} • ₹${payout}`,
-      type: 'ORDER',
-      data: { requestId: req.id, orderId: order.id },
-    });
-    await addEvent(prisma, order.id, { type: 'DISPATCH', title: `Offered to ${vendor.shopName}`, description: `Partner ${position}` });
+    await Promise.all([
+      notifyUser(vendor.userId, {
+        title: 'New order request',
+        message: `${order.customer.user.name} • ${order.itemsCount} items • ${order.serviceSummary} • ₹${payout}`,
+        type: 'ORDER',
+        data: { requestId: req.id, orderId: order.id },
+      }),
+      addEvent(prisma, order.id, { type: 'DISPATCH', title: `Offered to ${vendor.shopName}`, description: `Partner ${position}` }),
+    ]);
     return true;
   }
 
@@ -464,13 +466,15 @@ async function offerNext(dispatchId: string): Promise<boolean> {
   scheduleOfferExpiry(dispatch.id, req.id, dispatch.kind, ttl);
 
   realtime.toUser(rider.userId, 'pickup_request:new', serializeRequest(req));
-  await notifyUser(rider.userId, {
-    title: leg === 'PICKUP' ? 'New pickup request' : 'New delivery request',
-    message: `${order.customer.user.name} • ${order.itemsCount} items • ₹${payout}`,
-    type: 'ORDER',
-    data: { requestId: req.id, orderId: order.id, leg },
-  });
-  await addEvent(prisma, order.id, { type: 'DISPATCH', title: `Offered to ${rider.user.name}`, description: `Rider ${position}` });
+  await Promise.all([
+    notifyUser(rider.userId, {
+      title: leg === 'PICKUP' ? 'New pickup request' : 'New delivery request',
+      message: `${order.customer.user.name} • ${order.itemsCount} items • ₹${payout}`,
+      type: 'ORDER',
+      data: { requestId: req.id, orderId: order.id, leg },
+    }),
+    addEvent(prisma, order.id, { type: 'DISPATCH', title: `Offered to ${rider.user.name}`, description: `Rider ${position}` }),
+  ]);
   return true;
 }
 
@@ -522,8 +526,8 @@ function scheduleOfferExpiry(dispatchId: string, offerId: string, kind: Dispatch
         logger.error({ err, dispatchId, offerId }, 'offer expiry timer failed'),
       );
     },
-    // a hair past the deadline so a rider tapping Accept on the last tick wins
-    ttlSeconds * 1000 + 150,
+    // Fire right on expiry so the next candidate receives the offer sub-second
+    ttlSeconds * 1000,
   );
   timer.unref();
   offerTimers.set(offerId, timer);
@@ -642,25 +646,36 @@ export async function acceptRequest(requestId: string, riderId: string) {
     return { req, order };
   });
 
+  // Run Leg 1 order transition/broadcast and Leg 2 vendor dispatch in parallel
+  // so nearby laundry partners receive the request immediately on rider accept.
+  const tasks: Promise<unknown>[] = [];
+
   if (result.req.leg === 'PICKUP' && result.order.status === 'PENDING_PICKUP') {
-    await transitionOrder(result.order.id, 'ASSIGNED', { actorUserId: undefined });
+    tasks.push(transitionOrder(result.order.id, 'ASSIGNED', { actorUserId: undefined }));
   } else {
-    const o = await broadcastOrder(result.order.id);
-    if (result.req.leg === 'DELIVERY' && o.vendor) {
-      await notifyUser(o.vendor.userId, {
-        title: 'Rider booked',
-        message: `${o.deliveryRider?.user.name ?? 'A rider'} will collect order ${o.orderNumber}`,
-        type: 'RIDER',
-        data: { orderId: o.id },
-      });
-    }
+    tasks.push(
+      broadcastOrder(result.order.id).then(async (o) => {
+        if (result.req.leg === 'DELIVERY' && o.vendor) {
+          await notifyUser(o.vendor.userId, {
+            title: 'Rider booked',
+            message: `${o.deliveryRider?.user.name ?? 'A rider'} will collect order ${o.orderNumber}`,
+            type: 'RIDER',
+            data: { orderId: o.id },
+          });
+        }
+      }),
+    );
   }
 
-  // The rider is now on the way to the customer - look for a laundry partner in
-  // parallel (unless one is already assigned).
   if (result.req.leg === 'PICKUP' && !result.order.vendorId) {
-    await startVendorDispatch(result.order.id).catch((err) => logger.error({ err, orderId: result.order.id }, 'vendor dispatch failed to start'));
+    tasks.push(
+      startVendorDispatch(result.order.id).catch((err) =>
+        logger.error({ err, orderId: result.order.id }, 'vendor dispatch failed to start'),
+      ),
+    );
   }
+
+  await Promise.all(tasks);
 
   return loadOrder(result.order.id);
 }
@@ -680,6 +695,49 @@ export async function declineRequest(requestId: string, riderId: string) {
   });
   if (dispatch) await advance(dispatch.id, 'rider declined', req.id);
   return updated;
+}
+
+/**
+ * Assigned rider cancels/releases an order before pickup/delivery handoff.
+ * Clears the rider assignment and immediately forwards the request to the
+ * next nearest available rider within the same event loop.
+ */
+export async function cancelRiderAssignment(orderIdOrNumber: string, riderId: string, reason?: string) {
+  const order = await loadOrder(orderIdOrNumber);
+  const isPickup = order.pickupRiderId === riderId && order.status === 'ASSIGNED';
+  const isDelivery = order.deliveryRiderId === riderId && order.status === 'READY';
+  if (!isPickup && !isDelivery) {
+    throw unprocessable('Order cannot be cancelled by rider at its current stage');
+  }
+
+  const leg: RequestLeg = isPickup ? 'PICKUP' : 'DELIVERY';
+
+  await prisma.$transaction(async (tx) => {
+    await tx.order.update({
+      where: { id: order.id },
+      data: isPickup
+        ? { pickupRiderId: null, status: 'PENDING_PICKUP', riderPickupPayout: 0, pickupArrivedAt: null }
+        : { deliveryRiderId: null, riderDeliveryPayout: 0, deliveryArrivedAt: null },
+    });
+    await tx.rider.update({ where: { id: riderId }, data: { availability: 'ONLINE' } });
+    await tx.pickupRequest.updateMany({
+      where: { orderId: order.id, riderId, leg, status: 'ACCEPTED' },
+      data: { status: 'CANCELLED', respondedAt: new Date() },
+    });
+    await addEvent(tx, order.id, {
+      type: 'RIDER_CANCELLED',
+      title: `${isPickup ? 'Pickup' : 'Delivery'} rider cancelled`,
+      description: reason?.trim() || 'Searching for next nearest rider immediately',
+      meta: { riderId, leg },
+    });
+  });
+
+  const [, notified] = await Promise.all([
+    broadcastOrder(order.id),
+    startRiderDispatch(order.id, leg, { includeRefused: false, restartActive: true }),
+  ]);
+
+  return { order: await loadOrder(order.id), candidatesNotified: notified };
 }
 
 // ---------------------------------------------------------------------------
@@ -987,7 +1045,7 @@ async function retryUnassignedRiderOrders(now: Date) {
   if (nowMs - lastRetrySweep < 45_000) return;
   lastRetrySweep = nowMs;
 
-  const retryCutoff = dayjs(now).subtract(2, 'minute').toDate();
+  const retryCutoff = dayjs(now).subtract(10, 'second').toDate();
   const escalationCutoff = dayjs(now).subtract(10, 'minute').toDate();
 
   const pendingOrders = await prisma.order.findMany({
@@ -1015,7 +1073,7 @@ async function retryUnassignedRiderOrders(now: Date) {
     const recentExhausted = dispatches[0];
     if (recentExhausted && recentExhausted.status === 'EXHAUSTED' && recentExhausted.exhaustedAt) {
       const exhaustedAgeSeconds = dayjs(now).diff(dayjs(recentExhausted.exhaustedAt), 'second');
-      if (exhaustedAgeSeconds < 120) continue;
+      if (exhaustedAgeSeconds < 10) continue;
     }
 
     if (dispatches.length < 5) {

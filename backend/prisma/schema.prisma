@@ -772,6 +772,8 @@ model Promotion {
   usedCount      Int           @default(0)
   perUserLimit   Int           @default(1)
   firstOrderOnly Boolean       @default(false)
+  /// Only redeemable when the customer pays upfront, not on delivery.
+  prepaidOnly    Boolean       @default(false)
   validFrom      DateTime      @default(now())
   validUntil     DateTime
   isActive       Boolean       @default(true)

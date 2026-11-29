@@ -115,29 +115,15 @@ async function rankRiders(
       ? { lat: order.addressLat, lng: order.addressLng }
       : { lat: order.vendor?.latitude ?? order.addressLat, lng: order.vendor?.longitude ?? order.addressLng };
 
-  let riders = await prisma.rider.findMany({
+  const riders = await prisma.rider.findMany({
     where: {
       onboardingStatus: 'APPROVED',
       availability: 'ONLINE',
       user: { status: 'ACTIVE' },
       ...(exclude.length ? { id: { notIn: exclude } } : {}),
-      ...(order.zoneId ? { OR: [{ zoneId: order.zoneId }, { zoneId: null }] } : {}),
     },
-    select: { id: true, currentLat: true, currentLng: true, rating: true, lastLocationAt: true },
+    select: { id: true, zoneId: true, currentLat: true, currentLng: true, rating: true, lastLocationAt: true },
   });
-
-  // Fallback: If no rider found with zone match, search without zone constraint
-  if (riders.length === 0 && order.zoneId) {
-    riders = await prisma.rider.findMany({
-      where: {
-        onboardingStatus: 'APPROVED',
-        availability: 'ONLINE',
-        user: { status: 'ACTIVE' },
-        ...(exclude.length ? { id: { notIn: exclude } } : {}),
-      },
-      select: { id: true, currentLat: true, currentLng: true, rating: true, lastLocationAt: true },
-    });
-  }
 
   // A position we have not heard in a while is not a position. Such riders stay
   // in the running - better them than nobody - but they rank behind everyone we
@@ -146,9 +132,12 @@ async function rankRiders(
 
   const mapped = riders.map((r) => {
     const fresh = r.lastLocationAt != null && dayjs(r.lastLocationAt).isAfter(freshAfter);
+    const sameZone = order.zoneId != null && r.zoneId === order.zoneId;
     return {
       id: r.id,
       rating: r.rating,
+      fresh,
+      sameZone,
       distance:
         fresh && origin.lat != null && origin.lng != null && r.currentLat != null && r.currentLng != null
           ? round2(distanceKm(origin.lat, origin.lng, r.currentLat, r.currentLng))
@@ -160,8 +149,14 @@ async function rankRiders(
   const candidates = withinRadius.length > 0 ? withinRadius : mapped;
 
   return candidates
-    // nearest first; riders we cannot currently locate go last
-    .sort((a, b) => (a.distance ?? 9999) - (b.distance ?? 9999) || b.rating - a.rating)
+    // Fresh GPS + nearest first; same-zone tiebreaker; stale/unlocated riders last
+    .sort(
+      (a, b) =>
+        (a.distance ?? 9999) - (b.distance ?? 9999) ||
+        Number(b.fresh) - Number(a.fresh) ||
+        Number(b.sameZone) - Number(a.sameZone) ||
+        b.rating - a.rating,
+    )
     .slice(0, env.DISPATCH_MAX_CANDIDATES)
     .map(({ id, distance }) => ({ id, distance }));
 }
@@ -492,7 +487,7 @@ async function advance(dispatchId: string, reason: string, expectOfferId: string
     logger.debug({ dispatchId, reason }, 'dispatch: already moved on, nothing to do');
     return false;
   }
-  logger.debug({ dispatchId, reason }, 'dispatch: passing to next candidate');
+  logger.info({ dispatchId, reason }, 'dispatch: passing to next candidate');
   return offerNext(dispatchId);
 }
 

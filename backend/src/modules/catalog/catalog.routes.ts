@@ -152,6 +152,7 @@ catalogRouter.get(
       operatingHours: s.operatingHours,
       minOrderForFreePickup: s.minOrderForFreePickup,
       deliveryFee: s.deliveryFee,
+      taxPercent: s.taxPercent,
       referralBonus: s.referralBonus,
       maintenanceMode: s.maintenanceMode,
     });

@@ -40,6 +40,13 @@ let adminToken = '';
 let addressId = '';
 
 async function resetRiders() {
+  // Only this test's riders may be online. When no rider is inside the search
+  // radius the waterfall widens to every rider rather than giving up, so a
+  // rider in another city was picking up the cascade after these had declined.
+  await prisma.rider.updateMany({
+    where: { id: { notIn: Object.values(riderIds) as string[] } },
+    data: { availability: 'OFFLINE' },
+  });
   for (const r of RIDERS) {
     await prisma.rider.update({
       where: { id: riderIds[r.phone]! },

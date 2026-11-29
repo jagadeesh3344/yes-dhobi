@@ -269,7 +269,7 @@ ridersRouter.post(
     const rider = await prisma.rider.findUnique({ where: { id: req.user!.riderId } });
     assertApproved(rider?.onboardingStatus ?? '');
     const order = await acceptRequest(req.params.id!, req.user!.riderId!);
-    res.json(serializeOrder(order, 'rider'));
+    res.json(serializeOrder(order, 'rider', req.user!.riderId));
   }),
 );
 
@@ -302,7 +302,7 @@ ridersRouter.get(
     res.json(
       paginated(
         orders.map((o) => ({
-          ...serializeOrder(o, 'rider'),
+          ...serializeOrder(o, 'rider', riderId),
           myLeg: o.deliveryRiderId === riderId && ['READY', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(o.status) ? 'DELIVERY' : o.pickupRiderId === riderId ? 'PICKUP' : 'DELIVERY',
         })),
         total,
@@ -321,7 +321,7 @@ async function riderOrder(orderId: string, riderId: string) {
 ridersRouter.get(
   '/me/orders/:id',
   asyncHandler(async (req, res) => {
-    res.json(serializeOrder(await riderOrder(req.params.id!, req.user!.riderId!), 'rider'));
+    res.json(serializeOrder(await riderOrder(req.params.id!, req.user!.riderId!), 'rider', req.user!.riderId));
   }),
 );
 
@@ -413,7 +413,7 @@ ridersRouter.get(
           distanceKm: r.distanceKm,
           offeredAt: r.offeredAt,
           respondedAt: r.respondedAt,
-          order: serializeOrder(r.order, 'rider'),
+          order: serializeOrder(r.order, 'rider', req.user!.riderId),
         })),
         total,
         p,
@@ -441,7 +441,7 @@ ridersRouter.post(
       actorUserId: req.user!.id,
       meta: { weightKg: b.weightKg, itemsCount: b.itemsCount, photo: docs.photo },
     });
-    res.json(serializeOrder(await broadcastOrder(order.id), 'rider'));
+    res.json(serializeOrder(await broadcastOrder(order.id), 'rider', req.user!.riderId));
   }),
 );
 
@@ -455,12 +455,12 @@ ridersRouter.post(
     if (otp !== order.customerPickupOtp) throw badRequest('Incorrect pickup OTP');
     // a second tap on the same button is a no-op, not an error
     if (hasReached(order.status, 'PICKED_UP')) {
-      res.json({ ...serializeOrder(order, 'rider'), alreadyConfirmed: true });
+      res.json({ ...serializeOrder(order, 'rider', req.user!.riderId), alreadyConfirmed: true });
       return;
     }
     if (order.status !== 'ASSIGNED') throw unprocessable(`Order is ${order.status}, expected ASSIGNED`);
     const updated = await transitionOrder(order.id, 'PICKED_UP', { actorUserId: req.user!.id, description: 'Rider collected clothes from customer' });
-    res.json(serializeOrder(updated, 'rider'));
+    res.json(serializeOrder(updated, 'rider', req.user!.riderId));
   }),
 );
 
@@ -473,7 +473,7 @@ ridersRouter.post(
     if (order.pickupRiderId !== req.user!.riderId) throw forbidden('You are not the pickup rider for this order');
     if (otp !== order.vendorDropOtp) throw badRequest('Incorrect vendor OTP');
     if (hasReached(order.status, 'IN_LAUNDRY')) {
-      res.json({ ...serializeOrder(order, 'rider'), alreadyConfirmed: true });
+      res.json({ ...serializeOrder(order, 'rider', req.user!.riderId), alreadyConfirmed: true });
       return;
     }
     if (order.status !== 'PICKED_UP') throw unprocessable(`Order is ${order.status}, expected PICKED_UP`);
@@ -481,7 +481,7 @@ ridersRouter.post(
     // well before this point, but guard in case no partner has accepted yet
     if (!order.vendorId) throw unprocessable('The laundry partner is still being confirmed. You will get the drop-off address in a moment.');
     const updated = await transitionOrder(order.id, 'IN_LAUNDRY', { actorUserId: req.user!.id, description: `Dropped at ${order.vendor?.shopName ?? 'laundry partner'}` });
-    res.json(serializeOrder(updated, 'rider'));
+    res.json(serializeOrder(updated, 'rider', req.user!.riderId));
   }),
 );
 
@@ -494,12 +494,12 @@ ridersRouter.post(
     if (order.deliveryRiderId !== req.user!.riderId) throw forbidden('You are not the delivery rider for this order');
     if (otp !== order.vendorHandoverOtp) throw badRequest('Incorrect handover OTP');
     if (hasReached(order.status, 'OUT_FOR_DELIVERY')) {
-      res.json({ ...serializeOrder(order, 'rider'), alreadyConfirmed: true });
+      res.json({ ...serializeOrder(order, 'rider', req.user!.riderId), alreadyConfirmed: true });
       return;
     }
     if (order.status !== 'READY') throw unprocessable(`Order is ${order.status}, expected READY`);
     const updated = await transitionOrder(order.id, 'OUT_FOR_DELIVERY', { actorUserId: req.user!.id, description: 'Rider collected order from laundry partner' });
-    res.json(serializeOrder(updated, 'rider'));
+    res.json(serializeOrder(updated, 'rider', req.user!.riderId));
   }),
 );
 
@@ -512,13 +512,13 @@ ridersRouter.post(
     if (order.deliveryRiderId !== req.user!.riderId) throw forbidden('You are not the delivery rider for this order');
     if (otp !== order.customerDeliveryOtp) throw badRequest('Incorrect delivery OTP');
     if (hasReached(order.status, 'DELIVERED')) {
-      res.json({ ...serializeOrder(order, 'rider'), alreadyConfirmed: true });
+      res.json({ ...serializeOrder(order, 'rider', req.user!.riderId), alreadyConfirmed: true });
       return;
     }
     if (order.status !== 'OUT_FOR_DELIVERY') throw unprocessable(`Order is ${order.status}, expected OUT_FOR_DELIVERY`);
     if (order.paymentMethod === 'COD' && collectedCash === false) throw unprocessable('Collect cash before completing a COD delivery');
     const updated = await transitionOrder(order.id, 'DELIVERED', { actorUserId: req.user!.id, description: 'Delivered to customer' });
-    res.json(serializeOrder(updated, 'rider'));
+    res.json(serializeOrder(updated, 'rider', req.user!.riderId));
   }),
 );
 

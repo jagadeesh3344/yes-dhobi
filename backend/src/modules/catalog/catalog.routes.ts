@@ -6,6 +6,25 @@ import { getSettings } from '../../services/settings.js';
 /** Public, read-only reference data used by all clients. */
 export const catalogRouter = Router();
 
+/**
+ * Reference data - services, items, zones, slots, settings - changes when an
+ * admin edits it, not per request, and every client fetches the lot on startup.
+ * None of it was cacheable, so each app launch and page load paid full price
+ * for the same bytes.
+ *
+ * A short shared-cache window plus the ETag Express already sends means a
+ * repeat fetch is either served from cache or answered with an empty 304.
+ * stale-while-revalidate lets a client paint immediately from the stale copy
+ * and refresh behind the scenes, so an admin's edit still lands quickly.
+ *
+ * Nothing here is per-customer, so it is safe for a shared cache. Every
+ * authenticated route is on a different router and is untouched.
+ */
+catalogRouter.use((_req, res, next) => {
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  next();
+});
+
 catalogRouter.get(
   '/services',
   asyncHandler(async (_req, res) => {

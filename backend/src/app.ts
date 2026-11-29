@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import compression from 'compression';
 import path from 'node:path';
 import { pinoHttp } from 'pino-http';
 import { env, isTest } from './config/env.js';
@@ -28,6 +29,11 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+
+  // Responses were going out uncompressed: the catalogue alone is ~62 KB of
+  // JSON that every client fetches on startup. JSON compresses by roughly 90%,
+  // and on a phone that transfer is the bulk of the wait, not the query.
+  app.use(compression());
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploys / updates the Yes Dhobi backend on AWS (ap-southeast-2 by default;
+# Deploys / updates the Yes Dhobi backend on AWS (ap-south-1 by default;
 # override with AWS_REGION=ap-south-1 for a Mumbai deployment).
 #
 #   AWS_PROFILE=yesdhobi bash infra/deploy-backend.sh
@@ -12,7 +12,7 @@ export PATH="/c/Program Files/Amazon/AWSCLIV2:$PATH"
 cd "$(dirname "$0")"
 
 export AWS_PROFILE="${AWS_PROFILE:-yesdhobi}"
-export AWS_DEFAULT_REGION="${AWS_REGION:-ap-southeast-2}"
+export AWS_DEFAULT_REGION="${AWS_REGION:-ap-south-1}"
 STACK="${STACK_NAME:-yesdhobi-backend}"
 PARAMS="${PARAMS:-}"   # extra --parameter-overrides, e.g. "CertificateArn=arn:... PublicBaseUrl=https://api.yesdhobi.com CorsOrigins=https://admin.yesdhobi.com"
 

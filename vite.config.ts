@@ -23,7 +23,7 @@ export default defineConfig(() => {
       allowedHosts: true as const,
       proxy: {
         '/api/v1': {
-          target: 'http://yesdhobi-alb-648458477.ap-southeast-2.elb.amazonaws.com',
+          target: 'https://api.yesdhobi.com',
           changeOrigin: true,
           secure: false,
         },

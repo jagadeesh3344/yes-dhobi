@@ -1,7 +1,7 @@
 import { RegistrationFormData, ServiceItem } from '../types';
 
 export const PRIMARY_API_ENDPOINT = '/api/v1/vendors';
-export const DIRECT_ALB_ENDPOINT = 'http://yesdhobi-alb-648458477.ap-southeast-2.elb.amazonaws.com/api/v1/vendors';
+export const DIRECT_ALB_ENDPOINT = 'https://api.yesdhobi.com/api/v1/vendors';
 
 const SERVICE_ID_MAP: Record<string, number> = {
   wash_fold: 1,

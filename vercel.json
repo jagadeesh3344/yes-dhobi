@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/v1/:path*",
-      "destination": "http://yesdhobi-alb-648458477.ap-southeast-2.elb.amazonaws.com/api/v1/:path*"
+      "destination": "https://api.yesdhobi.com/api/v1/:path*"
     },
     {
       "source": "/webhook/:path*",
-      "destination": "http://yesdhobi-alb-648458477.ap-southeast-2.elb.amazonaws.com/webhook/:path*"
+      "destination": "https://api.yesdhobi.com/webhook/:path*"
     },
     {
       "source": "/vendoronboarding/assets/:path*",

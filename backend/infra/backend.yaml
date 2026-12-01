@@ -586,6 +586,11 @@ Resources:
       LoadBalancerArn: !Ref LoadBalancer
       Port: 443
       Protocol: HTTPS
+      # Without this the listener takes the AWS default, which is TLS 1.2 only.
+      # A TLS 1.2 handshake costs two round trips; 1.3 does it in one, so this
+      # saves a full round trip on every new connection - about 150ms for a
+      # customer in India. 1.2 stays available for older clients.
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
       Certificates: [{ CertificateArn: !Ref CertificateArn }]
       DefaultActions: [{ Type: forward, TargetGroupArn: !Ref TargetGroup }]
 

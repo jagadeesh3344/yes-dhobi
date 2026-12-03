@@ -10,5 +10,5 @@
 -- This only changes the DEFAULT for newly created rows. It deliberately does
 -- NOT touch the existing settings row: what the platform currently charges is
 -- a business decision, not something a deploy should rewrite.
-ALTER TABLE "PlatformSettings" ALTER COLUMN "deliveryFee" SET DEFAULT 60;
+ALTER TABLE "PlatformSettings" ALTER COLUMN "deliveryFee" SET DEFAULT 120;
 ALTER TABLE "PlatformSettings" ALTER COLUMN "minOrderForFreePickup" SET DEFAULT 299;

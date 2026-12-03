@@ -262,7 +262,9 @@ const ITEMS: { code: string; service: string; name: string; price: number; unit?
   { code: 'hh_c_1', service: 'households', name: 'Carpet Cleaning', price: 30, unit: 'sq.ft', iconKey: 'carpet', subCategory: 'Carpet Cleaning' },
 ];
 
-// ids 1..10 match ZONE_MAP in the vendor web app; the rest come from the admin demo data
+// Zone ids are no longer mirrored in client code: the vendor web app reads
+// GET /api/v1/catalog/zones and sends back the ids it was given, so zones can
+// be added here (or by an admin) without a front-end change.
 const ZONES = [
   { name: 'Lajpat Nagar', city: 'New Delhi', state: 'Delhi', centerLat: 28.5677, centerLng: 77.2433 },
   { name: 'Saket', city: 'New Delhi', state: 'Delhi', centerLat: 28.5245, centerLng: 77.2066 },

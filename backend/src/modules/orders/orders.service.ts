@@ -14,6 +14,7 @@ import { startRiderDispatch } from '../../services/dispatch.js';
 export interface CreateOrderInput {
   customerId: string;
   items: QuoteItemInput[];
+  categoryWeights?: Record<string, number>;
   addressId?: string;
   address?: { line1: string; line2?: string; landmark?: string; city: string; state?: string; pincode: string; lat?: number; lng?: number };
   pickupDate: Date;
@@ -99,6 +100,7 @@ export async function createOrder(input: CreateOrderInput) {
   // -- pricing
   const quote = await buildQuote({
     items: input.items,
+    categoryWeights: input.categoryWeights,
     isExpress: input.isExpress,
     pickupDate: input.pickupDate,
     promoCode: input.promoCode,
@@ -111,13 +113,7 @@ export async function createOrder(input: CreateOrderInput) {
   if (input.promoCode && quote.promoError) throw unprocessable(quote.promoError, { field: 'promoCode' });
 
   // -- vendor & zone
-  const categoryIds = [
-    ...new Set(
-      (await prisma.catalogItem.findMany({ where: { id: { in: quote.items.map((i) => i.catalogItemId) } }, select: { serviceCategoryId: true } })).map(
-        (c) => c.serviceCategoryId,
-      ),
-    ),
-  ];
+  const categoryIds = [...new Set(quote.categoryBreakdown.map((c) => c.serviceCategoryId))];
   // A laundry partner is NOT chosen here. The order is offered to riders first;
   // once a rider accepts, `startVendorDispatch` offers the order to partners one
   // at a time (nearest first). Admins may still pin a partner up front.
@@ -172,6 +168,8 @@ export async function createOrder(input: CreateOrderInput) {
         itemsCount: quote.itemsCount,
         itemsDescription: quote.itemsDescription,
         estimatedWeightKg: quote.estimatedWeightKg,
+        estimatedTotal: quote.total,
+        categoryWeights: quote.categoryBreakdown as unknown as Prisma.InputJsonValue,
         distanceKm: dist,
         subtotal: quote.subtotal,
         discount: quote.discount,
@@ -192,6 +190,7 @@ export async function createOrder(input: CreateOrderInput) {
         items: {
           create: quote.items.map((i) => ({
             catalogItemId: i.catalogItemId,
+            serviceCategoryId: i.serviceCategoryId,
             name: i.name,
             serviceName: i.serviceName,
             quantity: i.quantity,

@@ -330,6 +330,42 @@ vendorsRouter.post(
 );
 
 vendorsRouter.post(
+  '/me/orders/:id/verify-images',
+  asyncHandler(async (req, res) => {
+    const { status, note } = parseBody(
+      z.object({ status: z.enum(['VERIFIED', 'FLAGGED']).default('VERIFIED'), note: z.string().max(400).optional() }),
+      req.body ?? {},
+    );
+    const o = await vendorOrder(req.params.id!, req.user!.vendorId!);
+    if (!o.vendorAcceptedAt) throw unprocessable('Accept the order first');
+    if (!(o.pickupPhotos?.length)) throw unprocessable('No pickup photos uploaded for this order yet');
+
+    await prisma.order.update({
+      where: { id: o.id },
+      data: {
+        vendorVerificationStatus: status,
+        vendorVerifiedAt: new Date(),
+        vendorVerifiedNote: note ?? null,
+      },
+    });
+    await addEvent(prisma, o.id, {
+      type: status === 'VERIFIED' ? 'VENDOR_IMAGES_VERIFIED' : 'VENDOR_IMAGES_FLAGGED',
+      title: status === 'VERIFIED' ? 'Clothes verified by vendor' : 'Vendor flagged image mismatch',
+      description: note ?? `${o.vendor?.shopName ?? 'Vendor'} reviewed ${o.pickupPhotos.length} photo(s)`,
+      actorUserId: req.user!.id,
+    });
+    const updated = await broadcastOrder(o.id);
+    await notifyAdmins({
+      title: status === 'VERIFIED' ? `Vendor Verified Order ${o.orderNumber}` : `Vendor Flagged Order ${o.orderNumber}`,
+      message: `${o.vendor?.shopName ?? 'Partner'} marked pickup photos as ${status.toLowerCase()}${note ? `: ${note}` : ''}.`,
+      type: 'ORDER',
+      data: { orderId: o.id, vendorVerificationStatus: status },
+    });
+    res.json({ ...serializeOrder(updated, 'vendor'), isAccepted: true, isRiderBooked: updated.deliveryRiderId != null });
+  }),
+);
+
+vendorsRouter.post(
   '/me/orders/:id/status',
   asyncHandler(async (req, res) => {
     const { status } = parseBody(z.object({ status: z.enum(['WASHING', 'IRONING', 'QUALITY_CHECK', 'READY']) }), req.body);

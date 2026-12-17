@@ -236,7 +236,7 @@ export function serializeService(s: { id: number; code: string; name: string; de
     description: s.description,
     ratePerKgOrItem: s.basePrice,
     basePrice: s.basePrice,
-    rateUnit: s.rateUnit === 'KG' ? '/kg' : s.rateUnit === 'SPOT' ? '/spot' : '/item',
+    rateUnit: s.rateUnit === 'KG' ? '/kg' : s.rateUnit === 'PAIR' ? '/pair' : s.rateUnit === 'SPOT' ? '/spot' : '/item',
     unit: s.rateUnit,
     leadTimeHours: s.leadTimeHours,
     iconName: s.iconName,

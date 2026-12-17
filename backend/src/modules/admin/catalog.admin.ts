@@ -5,10 +5,15 @@ import { prisma } from '../../lib/prisma.js';
 import { asyncHandler, parseBody } from '../../lib/http.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import { compact } from '../../lib/utils.js';
+import { realtime } from '../../realtime/socket.js';
 import { serializePromotion, serializeService, serializeSurcharge } from './serializers.js';
 
-/** Admin: service categories, catalog items, zones, promotions, surcharges. */
+/** Admin: service categories, sub-categories, catalog items, zones, promotions, surcharges. */
 export const adminCatalogRouter = Router();
+
+function emitCatalogUpdated(entity: string) {
+  realtime.toAll('catalog:updated', { at: Date.now(), entity });
+}
 
 // ---- Service categories -----------------------------------------------------
 
@@ -32,8 +37,21 @@ const serviceBody = z.object({
 adminCatalogRouter.get(
   '/services',
   asyncHandler(async (_req, res) => {
-    const rows = await prisma.serviceCategory.findMany({ orderBy: { sortOrder: 'asc' }, include: { _count: { select: { items: true, vendorServices: true } } } });
-    res.json({ data: rows.map((s) => ({ ...serializeService(s), itemCount: s._count.items, vendorCount: s._count.vendorServices })) });
+    const rows = await prisma.serviceCategory.findMany({
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      include: {
+        subCategories: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+        _count: { select: { items: true, vendorServices: true } },
+      },
+    });
+    res.json({
+      data: rows.map((s) => ({
+        ...serializeService(s),
+        subCategories: s.subCategories,
+        itemCount: s._count.items,
+        vendorCount: s._count.vendorServices,
+      })),
+    });
   }),
 );
 
@@ -56,6 +74,7 @@ adminCatalogRouter.post(
         sortOrder: b.sortOrder ?? (await prisma.serviceCategory.count()) + 1,
       },
     });
+    emitCatalogUpdated('service');
     res.status(201).json(serializeService(row));
   }),
 );
@@ -79,6 +98,7 @@ adminCatalogRouter.patch(
         sortOrder: b.sortOrder,
       }),
     });
+    emitCatalogUpdated('service');
     res.json(serializeService(row));
   }),
 );
@@ -89,7 +109,9 @@ adminCatalogRouter.post(
     const id = Number(req.params.id);
     const s = await prisma.serviceCategory.findUnique({ where: { id } });
     if (!s) throw notFound('Service');
-    res.json(serializeService(await prisma.serviceCategory.update({ where: { id }, data: { isActive: !s.isActive } })));
+    const updated = await prisma.serviceCategory.update({ where: { id }, data: { isActive: !s.isActive } });
+    emitCatalogUpdated('service');
+    res.json(serializeService(updated));
   }),
 );
 
@@ -97,14 +119,100 @@ adminCatalogRouter.delete(
   '/services/:id',
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
-    const used = await prisma.orderItem.count({ where: { catalogItem: { serviceCategoryId: id } } });
+    const used = await prisma.orderItem.count({ where: { OR: [{ serviceCategoryId: id }, { catalogItem: { serviceCategoryId: id } }] } });
     if (used > 0) {
       await prisma.serviceCategory.update({ where: { id }, data: { isActive: false } });
+      emitCatalogUpdated('service');
       res.json({ message: 'Service is referenced by orders; it has been deactivated instead of deleted' });
       return;
     }
+    await prisma.catalogItem.deleteMany({ where: { serviceCategoryId: id } });
     await prisma.serviceCategory.delete({ where: { id } });
+    emitCatalogUpdated('service');
     res.json({ message: 'Service deleted' });
+  }),
+);
+
+// ---- Sub-categories ---------------------------------------------------------
+
+const subCategoryBody = z.object({
+  serviceCategoryId: z.number().int(),
+  name: z.string().trim().min(1).max(60),
+  sortOrder: z.number().int().optional(),
+  isActive: z.boolean().default(true),
+});
+
+adminCatalogRouter.get(
+  '/subcategories',
+  asyncHandler(async (req, res) => {
+    const serviceCategoryId = req.query.serviceCategoryId ? Number(req.query.serviceCategoryId) : undefined;
+    const rows = await prisma.subCategory.findMany({
+      where: serviceCategoryId ? { serviceCategoryId } : undefined,
+      orderBy: [{ serviceCategoryId: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }],
+      include: { _count: { select: { items: true } } },
+    });
+    res.json({ data: rows.map((r) => ({ ...r, itemCount: r._count.items })) });
+  }),
+);
+
+adminCatalogRouter.post(
+  '/subcategories',
+  asyncHandler(async (req, res) => {
+    const b = parseBody(subCategoryBody, req.body);
+    if (!(await prisma.serviceCategory.findUnique({ where: { id: b.serviceCategoryId } }))) throw notFound('Service category');
+    if (await prisma.subCategory.findUnique({ where: { serviceCategoryId_name: { serviceCategoryId: b.serviceCategoryId, name: b.name } } })) {
+      throw conflict(`Sub-category "${b.name}" already exists in this category`);
+    }
+    const row = await prisma.subCategory.create({
+      data: {
+        serviceCategoryId: b.serviceCategoryId,
+        name: b.name,
+        isActive: b.isActive,
+        sortOrder: b.sortOrder ?? (await prisma.subCategory.count({ where: { serviceCategoryId: b.serviceCategoryId } })) + 1,
+      },
+    });
+    emitCatalogUpdated('subcategory');
+    res.status(201).json(row);
+  }),
+);
+
+adminCatalogRouter.patch(
+  '/subcategories/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await prisma.subCategory.findUnique({ where: { id } });
+    if (!existing) throw notFound('Sub-category');
+    const b = parseBody(subCategoryBody.omit({ serviceCategoryId: true }).partial(), req.body);
+    const row = await prisma.$transaction(async (tx) => {
+      const updated = await tx.subCategory.update({ where: { id }, data: compact(b) });
+      if (b.name && b.name !== existing.name) {
+        await tx.catalogItem.updateMany({
+          where: { serviceCategoryId: existing.serviceCategoryId, OR: [{ subCategoryId: id }, { subCategory: existing.name }] },
+          data: { subCategory: b.name, subCategoryId: id },
+        });
+      }
+      return updated;
+    });
+    emitCatalogUpdated('subcategory');
+    res.json(row);
+  }),
+);
+
+adminCatalogRouter.delete(
+  '/subcategories/:id',
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await prisma.subCategory.findUnique({ where: { id } });
+    if (!existing) throw notFound('Sub-category');
+    await prisma.$transaction(async (tx) => {
+      await tx.catalogItem.updateMany({
+        where: { serviceCategoryId: existing.serviceCategoryId, OR: [{ subCategoryId: id }, { subCategory: existing.name }] },
+        data: { subCategoryId: null, subCategory: null },
+      });
+      await tx.subCategory.delete({ where: { id } });
+    });
+    emitCatalogUpdated('subcategory');
+    res.json({ message: 'Sub-category deleted' });
   }),
 );
 
@@ -113,18 +221,47 @@ adminCatalogRouter.delete(
 const itemBody = z.object({
   code: z.string().regex(/^[a-z0-9_]+$/).optional(),
   serviceCategoryId: z.number().int(),
-  name: z.string().min(1),
-  price: z.number().nonnegative(),
+  subCategoryId: z.number().int().nullable().optional(),
+  subCategory: z.string().trim().nullable().optional(),
+  name: z.string().trim().min(1),
+  price: z.number().nonnegative().default(0),
+  approxWeightGrams: z.number().int().positive().max(25000).nullable().optional(),
   unit: z.string().default('pc'),
   iconKey: z.string().default('shirt'),
   isActive: z.boolean().default(true),
   sortOrder: z.number().int().optional(),
 });
 
+async function resolveSubCategoryLink(serviceCategoryId: number, subCategoryId?: number | null, subCategoryName?: string | null) {
+  if (subCategoryId != null) {
+    const sc = await prisma.subCategory.findFirst({ where: { id: subCategoryId, serviceCategoryId } });
+    if (!sc) throw notFound('Sub-category');
+    return { subCategoryId: sc.id, subCategory: sc.name };
+  }
+  if (subCategoryName && subCategoryName.trim()) {
+    const name = subCategoryName.trim();
+    const sc = await prisma.subCategory.upsert({
+      where: { serviceCategoryId_name: { serviceCategoryId, name } },
+      update: {},
+      create: { serviceCategoryId, name },
+    });
+    return { subCategoryId: sc.id, subCategory: sc.name };
+  }
+  return { subCategoryId: null, subCategory: null };
+}
+
 adminCatalogRouter.get(
   '/items',
   asyncHandler(async (_req, res) => {
-    res.json({ data: await prisma.catalogItem.findMany({ orderBy: [{ serviceCategoryId: 'asc' }, { sortOrder: 'asc' }], include: { serviceCategory: { select: { code: true, name: true } } } }) });
+    res.json({
+      data: await prisma.catalogItem.findMany({
+        orderBy: [{ serviceCategoryId: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
+        include: {
+          serviceCategory: { select: { id: true, code: true, name: true, rateUnit: true, basePrice: true } },
+          subCategoryRel: { select: { id: true, name: true } },
+        },
+      }),
+    });
   }),
 );
 
@@ -134,16 +271,62 @@ adminCatalogRouter.post(
     const b = parseBody(itemBody, req.body);
     const cat = await prisma.serviceCategory.findUnique({ where: { id: b.serviceCategoryId } });
     if (!cat) throw notFound('Service category');
-    const code = b.code ?? `${cat.code}_${b.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
-    res.status(201).json(await prisma.catalogItem.create({ data: { ...b, code, sortOrder: b.sortOrder ?? (await prisma.catalogItem.count({ where: { serviceCategoryId: cat.id } })) + 1 } }));
+    const subLink = await resolveSubCategoryLink(cat.id, b.subCategoryId, b.subCategory);
+    const baseCode = b.code ?? `${cat.code}_${b.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}`;
+    let code = baseCode;
+    if (await prisma.catalogItem.findUnique({ where: { code } })) {
+      code = `${baseCode}_${Date.now().toString(36).slice(-4)}`;
+    }
+    const created = await prisma.catalogItem.create({
+      data: {
+        ...b,
+        code,
+        price: cat.rateUnit === 'KG' ? 0 : b.price,
+        subCategoryId: subLink.subCategoryId,
+        subCategory: subLink.subCategory,
+        sortOrder: b.sortOrder ?? (await prisma.catalogItem.count({ where: { serviceCategoryId: cat.id } })) + 1,
+      },
+      include: { serviceCategory: { select: { id: true, code: true, name: true, rateUnit: true, basePrice: true } } },
+    });
+    emitCatalogUpdated('item');
+    res.status(201).json(created);
   }),
 );
 
 adminCatalogRouter.patch(
   '/items/:id',
   asyncHandler(async (req, res) => {
+    const existing = await prisma.catalogItem.findUnique({ where: { id: req.params.id } });
+    if (!existing) throw notFound('Catalog item');
     const b = parseBody(itemBody.partial(), req.body);
-    res.json(await prisma.catalogItem.update({ where: { id: req.params.id }, data: compact(b) }));
+    const targetCategoryId = b.serviceCategoryId ?? existing.serviceCategoryId;
+    const cat = await prisma.serviceCategory.findUnique({ where: { id: targetCategoryId } });
+    if (!cat) throw notFound('Service category');
+
+    let subPatch: { subCategoryId?: number | null; subCategory?: string | null } = {};
+    if (b.subCategoryId !== undefined || b.subCategory !== undefined) {
+      subPatch = await resolveSubCategoryLink(targetCategoryId, b.subCategoryId, b.subCategory);
+    }
+
+    const updated = await prisma.catalogItem.update({
+      where: { id: req.params.id },
+      data: {
+        ...compact({
+          serviceCategoryId: b.serviceCategoryId,
+          name: b.name,
+          price: cat.rateUnit === 'KG' ? 0 : b.price,
+          unit: b.unit,
+          iconKey: b.iconKey,
+          isActive: b.isActive,
+          sortOrder: b.sortOrder,
+        }),
+        ...(b.approxWeightGrams !== undefined ? { approxWeightGrams: b.approxWeightGrams } : {}),
+        ...subPatch,
+      },
+      include: { serviceCategory: { select: { id: true, code: true, name: true, rateUnit: true, basePrice: true } } },
+    });
+    emitCatalogUpdated('item');
+    res.json(updated);
   }),
 );
 
@@ -153,11 +336,13 @@ adminCatalogRouter.delete(
     const used = await prisma.orderItem.count({ where: { catalogItemId: req.params.id } });
     if (used > 0) {
       await prisma.catalogItem.update({ where: { id: req.params.id }, data: { isActive: false } });
-      res.json({ message: 'Item is referenced by orders; deactivated instead of deleted' });
+      emitCatalogUpdated('item');
+      res.json({ message: 'Item is referenced by orders; deactivated instead of deleted', deactivated: true });
       return;
     }
     await prisma.catalogItem.delete({ where: { id: req.params.id } });
-    res.json({ message: 'Item deleted' });
+    emitCatalogUpdated('item');
+    res.json({ message: 'Item deleted', deactivated: false });
   }),
 );
 

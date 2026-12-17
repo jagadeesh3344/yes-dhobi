@@ -1,4 +1,4 @@
-import type { OrderStatus, PaymentStatus, Prisma } from '@prisma/client';
+import type { OrderStatus, PaymentMethod, PaymentStatus, Prisma } from '@prisma/client';
 import { prisma, type Tx } from '../lib/prisma.js';
 import { logger } from '../lib/logger.js';
 import { conflict, notFound, unprocessable } from '../lib/errors.js';
@@ -187,6 +187,33 @@ export function customerDeliveryOtpFor(o: { paymentStatus: PaymentStatus; custom
   return o.paymentStatus === 'PAID' ? o.customerDeliveryOtp : null;
 }
 
+/**
+ * Pickup OTP gate for Pay Online (UPI / CARD):
+ *  - COD orders get the pickup OTP immediately; payment happens at delivery before Delivery OTP is revealed.
+ *  - Online orders keep the pickup OTP withheld until the rider confirms weight/photos and the customer pays online.
+ */
+export function customerPickupOtpFor(o: {
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  customerPickupOtp: string;
+}): string | null {
+  if (o.paymentMethod === 'COD' || o.paymentStatus === 'PAID') return o.customerPickupOtp;
+  return null;
+}
+
+export function pickupOtpBlockedReason(o: {
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  weightConfirmedAt: Date | null;
+  total: unknown;
+}): string | null {
+  if (o.paymentMethod === 'COD' || o.paymentStatus === 'PAID') return null;
+  if (!o.weightConfirmedAt) {
+    return 'Waiting for rider to verify clothes photos & weight. Pay online after confirmation to unlock pickup OTP.';
+  }
+  return `Exact bill ₹${Number(o.total)} confirmed. Complete online payment to unlock your pickup OTP.`;
+}
+
 /** Why the delivery OTP is not visible yet, for the app to explain. */
 export function deliveryOtpBlockedReason(o: { paymentStatus: PaymentStatus }): string | null {
   return o.paymentStatus === 'PAID' ? null : 'Complete the payment to reveal your handover OTP.';
@@ -247,6 +274,14 @@ export function serializeOrder(o: FullOrder, viewer: Viewer, viewerRiderId?: str
     itemsCount: o.itemsCount,
     itemsDescription: o.itemsDescription,
     estimatedWeightKg: o.estimatedWeightKg,
+    actualWeightKg: o.actualWeightKg,
+    estimatedTotal: o.estimatedTotal ?? o.total,
+    weightConfirmedAt: o.weightConfirmedAt,
+    pickupPhotos: o.pickupPhotos ?? [],
+    categoryWeights: o.categoryWeights ?? [],
+    vendorVerificationStatus: o.vendorVerificationStatus ?? 'PENDING',
+    vendorVerifiedAt: o.vendorVerifiedAt,
+    vendorVerifiedNote: o.vendorVerifiedNote,
     distanceKm: o.distanceKm,
     items: o.items,
     pricing: {
@@ -273,7 +308,8 @@ export function serializeOrder(o: FullOrder, viewer: Viewer, viewerRiderId?: str
       const c = cancellation(o);
       return {
         ...base,
-        otps: { pickup: o.customerPickupOtp, delivery: customerDeliveryOtpFor(o) },
+        otps: { pickup: customerPickupOtpFor(o), delivery: customerDeliveryOtpFor(o) },
+        pickupOtpBlockedReason: pickupOtpBlockedReason(o),
         deliveryOtpBlockedReason: deliveryOtpBlockedReason(o),
         tracking: trackingSteps(o.status),
         // the app hides the Cancel button when this is false

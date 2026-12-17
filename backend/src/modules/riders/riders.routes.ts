@@ -12,6 +12,7 @@ import { notifyAdmins, notifyUser } from '../../services/notifications.js';
 import { addEvent, broadcastOrder, hasReached, loadOrder, orderInclude, serializeOrder, transitionOrder } from '../../services/orders.js';
 import { acceptRequest, cancelRiderAssignment, declineRequest, serializeRequest } from '../../services/dispatch.js';
 import { earningsSummary, partyBalance } from '../../services/ledger.js';
+import { repriceOrderFromVerification } from '../../services/pricing.js';
 import { realtime } from '../../realtime/socket.js';
 import { requestPayout } from '../payouts/payouts.service.js';
 
@@ -440,24 +441,99 @@ ridersRouter.get(
 
 const otpBody = z.object({ otp: z.string().regex(/^\d{4}$/, 'OTP must be 4 digits') });
 
-/** Rider weighs / counts the load at the doorstep before taking the OTP. */
+const verifyCategorySchema = z.object({
+  serviceCategoryId: z.number().int().optional(),
+  code: z.string().optional(),
+  weightKg: z.number().nonnegative().max(200).optional(),
+  items: z.array(z.object({ code: z.string().min(1), quantity: z.number().nonnegative() })).optional(),
+});
+
+/** Rider uploads clothes photos, weighs/updates categories at doorstep, and triggers exact billing. */
 ridersRouter.post(
   '/me/orders/:id/weigh',
   asyncHandler(async (req, res) => {
-    const b = parseBody(z.object({ weightKg: z.number().positive().max(200), itemsCount: z.number().int().positive().optional(), note: z.string().max(300).optional(), photo: z.string().optional() }), req.body);
+    const b = parseBody(
+      z.object({
+        weightKg: z.number().positive().max(200).optional(),
+        itemsCount: z.number().int().positive().optional(),
+        note: z.string().max(300).optional(),
+        photo: z.string().optional(),
+        photos: z.array(z.string().min(1)).max(12).optional(),
+        replacePhotos: z.boolean().optional(),
+        categories: z.array(verifyCategorySchema).optional(),
+      }),
+      req.body,
+    );
     const order = await riderOrder(req.params.id!, req.user!.riderId!);
     if (order.pickupRiderId !== req.user!.riderId) throw forbidden('You are not the pickup rider for this order');
     if (!['ASSIGNED', 'PICKED_UP'].includes(order.status)) throw unprocessable(`Order is ${order.status}`);
-    const docs = b.photo ? await materializeDocuments({ photo: b.photo }, `orders/${order.id}`) : {};
-    await prisma.order.update({ where: { id: order.id }, data: { actualWeightKg: b.weightKg, ...(b.itemsCount ? { itemsCount: b.itemsCount } : {}) } });
-    await addEvent(prisma, order.id, {
-      type: 'WEIGHED',
-      title: `Load weighed: ${b.weightKg} kg${b.itemsCount ? ` • ${b.itemsCount} items` : ''}`,
-      description: b.note,
+
+    const result = await repriceOrderFromVerification({
+      orderId: order.id,
       actorUserId: req.user!.id,
-      meta: { weightKg: b.weightKg, itemsCount: b.itemsCount, photo: docs.photo },
+      weightKg: b.weightKg,
+      itemsCount: b.itemsCount,
+      note: b.note,
+      photo: b.photo,
+      photos: b.photos,
+      replacePhotos: b.replacePhotos,
+      categories: b.categories,
     });
-    res.json(serializeOrder(await broadcastOrder(order.id), 'rider', req.user!.riderId));
+
+    const full = await broadcastOrder(order.id);
+    const needsOnlinePayment = result.paymentMethod !== 'COD' && result.paymentStatus !== 'PAID';
+    await notifyUser(full.customer.userId, {
+      title: needsOnlinePayment ? 'Exact Bill Confirmed — Pay Now' : 'Weight & Photos Confirmed',
+      message: needsOnlinePayment
+        ? `Order ${full.orderNumber} verified (${result.totalActualWeightKg} kg). Exact total is ₹${result.total}. Pay now to generate your pickup OTP.`
+        : `Order ${full.orderNumber} verified (${result.totalActualWeightKg} kg). Final bill is ₹${result.total}.`,
+      type: 'ORDER',
+      data: { orderId: full.id, exactTotal: result.total, weightKg: result.totalActualWeightKg, paymentRequired: needsOnlinePayment },
+    });
+    if (full.vendor?.userId) {
+      await notifyUser(full.vendor.userId, {
+        title: 'Pickup Photos Uploaded',
+        message: `${result.allPhotos.length} garment photo(s) are ready to review on order ${full.orderNumber}.`,
+        type: 'ORDER',
+        data: { orderId: full.id },
+      });
+    }
+    res.json(serializeOrder(full, 'rider', req.user!.riderId));
+  }),
+);
+
+/** Delivery rider confirms cash collected from a COD customer so the delivery OTP unlocks immediately. */
+ridersRouter.post(
+  '/me/orders/:id/collect-cod',
+  asyncHandler(async (req, res) => {
+    const order = await riderOrder(req.params.id!, req.user!.riderId!);
+    if (order.deliveryRiderId !== req.user!.riderId) throw forbidden('You are not the delivery rider for this order');
+    if (order.paymentMethod !== 'COD') throw unprocessable('Only Cash on Delivery orders can be marked cash-collected');
+    if (order.status !== 'OUT_FOR_DELIVERY') throw unprocessable(`Order is ${order.status}, expected OUT_FOR_DELIVERY`);
+    if (order.paymentStatus === 'PAID') {
+      res.json(serializeOrder(order, 'rider', req.user!.riderId));
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.order.update({ where: { id: order.id }, data: { paymentStatus: 'PAID' } });
+      await tx.payment.updateMany({ where: { orderId: order.id, method: 'COD', status: 'PENDING' }, data: { status: 'PAID' } });
+      await addEvent(tx, order.id, {
+        type: 'PAYMENT',
+        title: 'COD cash collected by rider',
+        description: `₹${Number(order.total)} received at doorstep`,
+        actorUserId: req.user!.id,
+      });
+    });
+
+    const full = await broadcastOrder(order.id);
+    await notifyUser(full.customer.userId, {
+      title: 'Cash Payment Confirmed',
+      message: `₹${Number(full.total)} received for order ${full.orderNumber}. Your delivery OTP is now unlocked.`,
+      type: 'ORDER',
+      data: { orderId: full.id },
+    });
+    res.json(serializeOrder(full, 'rider', req.user!.riderId));
   }),
 );
 
@@ -468,6 +544,9 @@ ridersRouter.post(
     const { otp } = parseBody(otpBody, req.body);
     const order = await riderOrder(req.params.id!, req.user!.riderId!);
     if (order.pickupRiderId !== req.user!.riderId) throw forbidden('You are not the pickup rider for this order');
+    if (order.paymentMethod !== 'COD' && order.paymentStatus !== 'PAID') {
+      throw unprocessable('Customer must complete online payment after weight verification before pickup OTP is accepted.');
+    }
     if (otp !== order.customerPickupOtp) throw badRequest('Incorrect pickup OTP');
     // a second tap on the same button is a no-op, not an error
     if (hasReached(order.status, 'PICKED_UP')) {

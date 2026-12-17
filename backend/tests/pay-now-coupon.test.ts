@@ -26,10 +26,10 @@ let customerToken = '';
 let customerId = '';
 let addressId = '';
 
-/** A basket worth ₹200: under the ₹299 floor. */
+/** A basket under the ₹299 floor (approx 0.5 kg Wash & Iron + 0.5 kg Wash & Fold = ₹115). */
 const SMALL = [{ code: 'wi_1', quantity: 2 }, { code: 'wf_5', quantity: 1 }];
-/** A basket worth ₹400: comfortably over it. */
-const LARGE = [{ code: 'wf_5', quantity: 2 }, { code: 'wi_1', quantity: 4 }];
+/** A basket comfortably over the ₹299 floor (approx 3.5 kg Wash & Fold + 1 kg Wash & Iron = ₹480). */
+const LARGE = [{ code: 'wf_5', quantity: 5 }, { code: 'wi_1', quantity: 4 }];
 
 function pickupDate() {
   // A seeded surcharge rule adds a flat fee for a Sunday pickup; skip it so the

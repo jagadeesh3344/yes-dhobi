@@ -35,8 +35,8 @@ const DEMO_PASSWORD = 'Partner@123';
 
 // ids 1..9 match SERVICE_ID_MAP in the vendor web app
 const SERVICES: { code: string; name: string; description: string; rateUnit: RateUnit; basePrice: number; leadTimeHours: number; iconName: string }[] = [
-  { code: 'wash_fold', name: 'Wash & Fold', description: 'Everyday wear washed with premium detergent, tumble dried and folded crisp.', rateUnit: 'KG', basePrice: 60, leadTimeHours: 24, iconName: 'WashingMachine' },
-  { code: 'wash_iron', name: 'Wash & Iron', description: 'Machine wash and dry followed by high-quality ironing.', rateUnit: 'KG', basePrice: 80, leadTimeHours: 48, iconName: 'Shirt' },
+  { code: 'wash_fold', name: 'Wash & Fold', description: 'Everyday wear washed with premium detergent, tumble dried and folded crisp.', rateUnit: 'KG', basePrice: 100, leadTimeHours: 24, iconName: 'WashingMachine' },
+  { code: 'wash_iron', name: 'Wash & Iron', description: 'Machine wash and dry followed by high-quality ironing.', rateUnit: 'KG', basePrice: 130, leadTimeHours: 48, iconName: 'Shirt' },
   { code: 'steam_iron', name: 'Steam Iron', description: 'Professional steam pressing for wrinkle-free crisp garments.', rateUnit: 'ITEM', basePrice: 15, leadTimeHours: 24, iconName: 'Wind' },
   { code: 'dry_iron', name: 'Dry Iron', description: 'Classic dry ironing for cottons and daily wear.', rateUnit: 'ITEM', basePrice: 10, leadTimeHours: 24, iconName: 'Wind' },
   { code: 'dry_cleaning', name: 'Dry Cleaning', description: 'Specialised solvent cleaning for delicate fabrics, suits and designer apparel.', rateUnit: 'ITEM', basePrice: 49, leadTimeHours: 72, iconName: 'Shirt' },
@@ -47,20 +47,20 @@ const SERVICES: { code: string; name: string; description: string; rateUnit: Rat
 ];
 
 // mirrors customer/lib/state/cart_manager.dart
-const ITEMS: { code: string; service: string; name: string; price: number; unit?: string; iconKey: string; subCategory?: string }[] = [
-  { code: 'wf_1', service: 'wash_fold', name: 'Shirt', price: 40, iconKey: 'shirt' },
-  { code: 'wf_2', service: 'wash_fold', name: 'T-Shirt', price: 30, iconKey: 'tshirt' },
-  { code: 'wf_3', service: 'wash_fold', name: 'Jeans', price: 50, iconKey: 'jeans' },
-  { code: 'wf_4', service: 'wash_fold', name: 'Saree', price: 80, iconKey: 'saree' },
-  { code: 'wf_5', service: 'wash_fold', name: 'Bedsheet', price: 120, iconKey: 'bedsheet' },
-  { code: 'wf_6', service: 'wash_fold', name: 'Towel', price: 35, iconKey: 'towel' },
-  { code: 'wf_7', service: 'wash_fold', name: 'Kurta', price: 45, iconKey: 'shirt' },
-  { code: 'wf_8', service: 'wash_fold', name: 'Shorts / Pyjamas', price: 30, iconKey: 'jeans' },
-  { code: 'wi_1', service: 'wash_iron', name: 'Shirt', price: 40, iconKey: 'shirt' },
-  { code: 'wi_2', service: 'wash_iron', name: 'T-Shirt', price: 30, iconKey: 'tshirt' },
-  { code: 'wi_3', service: 'wash_iron', name: 'Formal Trousers', price: 50, iconKey: 'jeans' },
-  { code: 'wi_4', service: 'wash_iron', name: 'Silk / Cotton Saree', price: 110, iconKey: 'saree' },
-  { code: 'wi_5', service: 'wash_iron', name: 'Double Bedsheet', price: 90, iconKey: 'bedsheet' },
+const ITEMS: { code: string; service: string; name: string; price: number; approxWeightGrams?: number; unit?: string; iconKey: string; subCategory?: string }[] = [
+  { code: 'wf_1', service: 'wash_fold', name: 'Shirt', price: 0, approxWeightGrams: 250, iconKey: 'shirt' },
+  { code: 'wf_2', service: 'wash_fold', name: 'T-Shirt', price: 0, approxWeightGrams: 200, iconKey: 'tshirt' },
+  { code: 'wf_3', service: 'wash_fold', name: 'Jeans', price: 0, approxWeightGrams: 560, iconKey: 'jeans' },
+  { code: 'wf_4', service: 'wash_fold', name: 'Saree', price: 0, approxWeightGrams: 500, iconKey: 'saree' },
+  { code: 'wf_5', service: 'wash_fold', name: 'Bedsheet', price: 0, approxWeightGrams: 700, iconKey: 'bedsheet' },
+  { code: 'wf_6', service: 'wash_fold', name: 'Towel', price: 0, approxWeightGrams: 400, iconKey: 'towel' },
+  { code: 'wf_7', service: 'wash_fold', name: 'Kurta', price: 0, approxWeightGrams: 300, iconKey: 'shirt' },
+  { code: 'wf_8', service: 'wash_fold', name: 'Shorts / Pyjamas', price: 0, approxWeightGrams: 250, iconKey: 'jeans' },
+  { code: 'wi_1', service: 'wash_iron', name: 'Shirt', price: 0, approxWeightGrams: 250, iconKey: 'shirt' },
+  { code: 'wi_2', service: 'wash_iron', name: 'T-Shirt', price: 0, approxWeightGrams: 200, iconKey: 'tshirt' },
+  { code: 'wi_3', service: 'wash_iron', name: 'Formal Trousers', price: 0, approxWeightGrams: 450, iconKey: 'jeans' },
+  { code: 'wi_4', service: 'wash_iron', name: 'Silk / Cotton Saree', price: 0, approxWeightGrams: 500, iconKey: 'saree' },
+  { code: 'wi_5', service: 'wash_iron', name: 'Double Bedsheet', price: 0, approxWeightGrams: 950, iconKey: 'bedsheet' },
   // ==========================================
   // Steam Iron Items (Sub-categories: Home, Kids, Men, Women - 68 Items)
   // ==========================================
@@ -326,16 +326,43 @@ async function main() {
   await prisma.platformSettings.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
 
   for (const [i, s] of SERVICES.entries()) {
-    await prisma.serviceCategory.upsert({ where: { code: s.code }, update: { name: s.name, description: s.description, rateUnit: s.rateUnit, iconName: s.iconName, sortOrder: i + 1 }, create: { ...s, sortOrder: i + 1 } });
+    await prisma.serviceCategory.upsert({
+      where: { code: s.code },
+      // Do not overwrite admin edits to live services on container restart.
+      update: {},
+      create: { ...s, sortOrder: i + 1 },
+    });
   }
   const services = await prisma.serviceCategory.findMany();
   const svc = (code: string) => services.find((s) => s.code === code)!;
 
   for (const [i, it] of ITEMS.entries()) {
+    const categoryId = svc(it.service).id;
+    let subCategoryId: number | null = null;
+    if (it.subCategory) {
+      const sub = await prisma.subCategory.upsert({
+        where: { serviceCategoryId_name: { serviceCategoryId: categoryId, name: it.subCategory } },
+        update: {},
+        create: { serviceCategoryId: categoryId, name: it.subCategory, sortOrder: 0 },
+      });
+      subCategoryId = sub.id;
+    }
     await prisma.catalogItem.upsert({
       where: { code: it.code },
-      update: { name: it.name, price: it.price, unit: it.unit ?? 'pc', iconKey: it.iconKey, subCategory: it.subCategory ?? null, sortOrder: i + 1 },
-      create: { code: it.code, serviceCategoryId: svc(it.service).id, name: it.name, price: it.price, unit: it.unit ?? 'pc', iconKey: it.iconKey, subCategory: it.subCategory ?? null, sortOrder: i + 1 },
+      // Preserve live Admin Panel price / weight / sub-category / name edits across boots.
+      update: {},
+      create: {
+        code: it.code,
+        serviceCategoryId: categoryId,
+        subCategoryId,
+        name: it.name,
+        price: it.price,
+        approxWeightGrams: it.approxWeightGrams ?? null,
+        unit: it.unit ?? 'pc',
+        iconKey: it.iconKey,
+        subCategory: it.subCategory ?? null,
+        sortOrder: i + 1,
+      },
     });
   }
 

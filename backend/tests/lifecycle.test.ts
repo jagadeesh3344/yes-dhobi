@@ -89,10 +89,11 @@ describe('order lifecycle', () => {
     const quote = await api()
       .post('/api/v1/orders/quote')
       .set(auth(customerToken))
-      .send({ items: [{ code: 'wi_1', quantity: 2 }, { code: 'wf_5', quantity: 1 }], promoCode: 'FIRSTORDER' });
+      .send({ items: [{ code: 'wi_1', quantity: 2 }, { code: 'wf_5', quantity: 1 }], categoryWeights: { wash_fold: 1, wash_iron: 0.5 }, promoCode: 'FIRSTORDER' });
     expect(quote.status).toBe(200);
-    expect(quote.body.subtotal).toBe(200);
-    expect(quote.body.discount).toBe(40);
+    // 1 kg Wash & Fold (₹100) + 0.5 kg Wash & Iron (₹65) = ₹165
+    expect(quote.body.subtotal).toBe(165);
+    expect(quote.body.discount).toBe(33);
     expect(quote.body.promo.code).toBe('FIRSTORDER');
 
     // Delivery is free only above the platform threshold, which is a setting
@@ -117,7 +118,7 @@ describe('order lifecycle', () => {
     const quote = await api()
       .post('/api/v1/orders/quote')
       .set(auth(customerToken))
-      .send({ items, pickupDate, promoCode: 'FIRSTORDER' });
+      .send({ items, categoryWeights: { wash_fold: 1, wash_iron: 0.5 }, pickupDate, promoCode: 'FIRSTORDER' });
     expect(quote.status).toBe(200);
 
     const res = await api()
@@ -125,6 +126,7 @@ describe('order lifecycle', () => {
       .set(auth(customerToken))
       .send({
         items,
+        categoryWeights: { wash_fold: 1, wash_iron: 0.5 },
         addressId: addr.id,
         pickupDate,
         pickupSlot: '6-8 PM',
@@ -244,7 +246,12 @@ describe('order lifecycle', () => {
     const out = await api().post(`/api/v1/riders/me/orders/${orderId}/confirm-handover`).set(auth(riderToken)).send({ otp: vendorView.body.otps.riderHandover });
     expect(out.body.status).toBe('OUT_FOR_DELIVERY');
 
-    const delivered = await api().post(`/api/v1/riders/me/orders/${orderId}/confirm-delivery`).set(auth(riderToken)).send({ otp: customerDeliveryOtp, collectedCash: true });
+    const deliveredPreCod = await api().post(`/api/v1/riders/me/orders/${orderId}/collect-cod`).set(auth(riderToken));
+    expect(deliveredPreCod.status).toBe(200);
+    const custAfterPay = await api().get(`/api/v1/orders/${orderId}`).set(auth(customerToken));
+    expect(custAfterPay.body.otps.delivery).toMatch(/^\d{4}$/);
+
+    const delivered = await api().post(`/api/v1/riders/me/orders/${orderId}/confirm-delivery`).set(auth(riderToken)).send({ otp: custAfterPay.body.otps.delivery, collectedCash: true });
     expect(delivered.status).toBe(200);
     expect(delivered.body.status).toBe('DELIVERED');
     expect(delivered.body.paymentStatus).toBe('PAID'); // COD collected

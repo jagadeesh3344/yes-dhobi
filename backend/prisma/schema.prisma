@@ -386,8 +386,25 @@ model ServiceCategory {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  subCategories  SubCategory[]
   items          CatalogItem[]
   vendorServices VendorService[]
+}
+
+model SubCategory {
+  id                Int      @id @default(autoincrement())
+  serviceCategoryId Int
+  name              String
+  sortOrder         Int      @default(0)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  serviceCategory ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Cascade)
+  items           CatalogItem[]
+
+  @@unique([serviceCategoryId, name])
+  @@index([serviceCategoryId, sortOrder])
 }
 
 model CatalogItem {
@@ -395,12 +412,15 @@ model CatalogItem {
   /// stable code used by the customer app, e.g. wf_1
   code              String   @unique
   serviceCategoryId Int
+  subCategoryId     Int?
   name              String
   /// Groups items inside one service, e.g. Men / Women / Kids under dry
   /// cleaning. The customer app renders these as tabs; null means the service
   /// shows a flat list.
   subCategory       String?
-  price             Decimal  @db.Decimal(10, 2)
+  price             Decimal  @default(0) @db.Decimal(10, 2)
+  /// Approximate single-item weight in grams shown as a customer guide for KG services (e.g. Jeans = 560)
+  approxWeightGrams Int?
   unit              String   @default("pc")
   iconKey           String   @default("shirt")
   isActive          Boolean  @default(true)
@@ -409,9 +429,11 @@ model CatalogItem {
   updatedAt         DateTime @updatedAt
 
   serviceCategory ServiceCategory @relation(fields: [serviceCategoryId], references: [id])
+  subCategoryRel  SubCategory?    @relation(fields: [subCategoryId], references: [id], onDelete: SetNull)
   orderItems      OrderItem[]
 
   @@index([serviceCategoryId, isActive])
+  @@index([subCategoryId])
 }
 
 model VendorService {
@@ -501,6 +523,18 @@ model Order {
   estimatedWeightKg   Float?
   /// recorded by the rider at the doorstep
   actualWeightKg      Float?
+  /// customer's initial estimate before rider weighs & confirms
+  estimatedTotal      Decimal?      @db.Decimal(12, 2)
+  /// timestamp when rider confirmed clothes photos & final weight/items
+  weightConfirmedAt   DateTime?
+  /// high-res S3 URLs captured by pickup rider at doorstep
+  pickupPhotos        String[]      @default([])
+  /// per-category weight/piece/amount breakdown for mixed-category orders
+  categoryWeights     Json?
+  /// PENDING | VERIFIED | FLAGGED
+  vendorVerificationStatus String   @default("PENDING")
+  vendorVerifiedAt    DateTime?
+  vendorVerifiedNote  String?
   distanceKm          Float?
   // money
   subtotal            Decimal       @db.Decimal(12, 2)
@@ -559,15 +593,16 @@ model Order {
 }
 
 model OrderItem {
-  id            String  @id @default(cuid())
-  orderId       String
-  catalogItemId String?
-  name          String
-  serviceName   String
-  quantity      Float
-  unit          String  @default("pc")
-  unitPrice     Decimal @db.Decimal(10, 2)
-  lineTotal     Decimal @db.Decimal(12, 2)
+  id                String  @id @default(cuid())
+  orderId           String
+  catalogItemId     String?
+  serviceCategoryId Int?
+  name              String
+  serviceName       String
+  quantity          Float
+  unit              String  @default("pc")
+  unitPrice         Decimal @db.Decimal(10, 2)
+  lineTotal         Decimal @db.Decimal(12, 2)
 
   order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
   catalogItem CatalogItem? @relation(fields: [catalogItemId], references: [id])

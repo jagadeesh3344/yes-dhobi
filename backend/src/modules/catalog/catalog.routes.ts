@@ -21,9 +21,15 @@ export const catalogRouter = Router();
  * authenticated route is on a different router and is untouched.
  */
 catalogRouter.use((_req, res, next) => {
-  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.set('Cache-Control', 'public, max-age=5, must-revalidate');
   next();
 });
+
+function serviceFromPrice(s: { rateUnit: string; basePrice: unknown; items: { price: unknown }[] }): number {
+  if (s.rateUnit === 'KG') return Number(s.basePrice);
+  const prices = s.items.map((i) => Number(i.price)).filter((p) => p > 0);
+  return prices.length ? Math.min(...prices) : Number(s.basePrice);
+}
 
 catalogRouter.get(
   '/services',
@@ -31,12 +37,15 @@ catalogRouter.get(
     const services = await prisma.serviceCategory.findMany({
       where: { isActive: true },
       orderBy: { sortOrder: 'asc' },
-      include: { items: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } } },
+      include: {
+        subCategories: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+        items: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] },
+      },
     });
     res.json({
       data: services.map((s) => ({
         ...s,
-        fromPrice: s.items.length ? Math.min(...s.items.map((i) => Number(i.price))) : Number(s.basePrice),
+        fromPrice: serviceFromPrice(s),
       })),
     });
   }),
@@ -50,11 +59,11 @@ catalogRouter.get(
     const items = await prisma.catalogItem.findMany({
       where: {
         isActive: true,
-        ...(category ? { serviceCategory: { code: category } } : {}),
-        ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { serviceCategory: { name: { contains: q, mode: 'insensitive' } } }] } : {}),
+        serviceCategory: { isActive: true, ...(category ? { code: category } : {}) },
+        ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { subCategory: { contains: q, mode: 'insensitive' } }, { serviceCategory: { name: { contains: q, mode: 'insensitive' } } }] } : {}),
       },
-      orderBy: [{ serviceCategoryId: 'asc' }, { sortOrder: 'asc' }],
-      include: { serviceCategory: { select: { id: true, code: true, name: true } } },
+      orderBy: [{ serviceCategoryId: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
+      include: { serviceCategory: { select: { id: true, code: true, name: true, rateUnit: true, basePrice: true } } },
     });
     res.json({ data: items });
   }),
@@ -83,9 +92,9 @@ catalogRouter.get(
         take: 10,
       }),
       prisma.catalogItem.findMany({
-        where: { isActive: true, OR: [{ name: like }, { serviceCategory: { name: like } }] },
+        where: { isActive: true, serviceCategory: { isActive: true }, OR: [{ name: like }, { subCategory: like }, { serviceCategory: { name: like } }] },
         orderBy: [{ serviceCategoryId: 'asc' }, { sortOrder: 'asc' }],
-        include: { serviceCategory: { select: { id: true, code: true, name: true } } },
+        include: { serviceCategory: { select: { id: true, code: true, name: true, rateUnit: true, basePrice: true } } },
         take: 30,
       }),
     ]);
@@ -99,14 +108,17 @@ catalogRouter.get(
         description: s.description,
         iconName: s.iconName,
         rateUnit: s.rateUnit,
-        fromPrice: s.items.length ? Math.min(...s.items.map((i) => Number(i.price))) : Number(s.basePrice),
+        basePrice: s.basePrice,
+        fromPrice: serviceFromPrice(s),
         itemCount: s.items.length,
       })),
       items: items.map((i) => ({
         id: i.id,
         code: i.code,
         name: i.name,
+        subCategory: i.subCategory,
         price: i.price,
+        approxWeightGrams: i.approxWeightGrams,
         unit: i.unit,
         service: i.serviceCategory,
       })),

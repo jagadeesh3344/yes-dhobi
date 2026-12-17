@@ -82,6 +82,9 @@ export function getIo(): Server | null {
 }
 
 export const realtime = {
+  toAll(event: string, payload: unknown) {
+    io?.emit(event, payload);
+  },
   toUser(userId: string, event: string, payload: unknown) {
     io?.to(`user:${userId}`).emit(event, payload);
   },

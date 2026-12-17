@@ -6,7 +6,17 @@ import { notFound } from '../../lib/errors.js';
 import { distanceKm } from '../../lib/utils.js';
 import { requireCustomer } from '../../middleware/auth.js';
 import { buildQuote, validatePromotion } from '../../services/pricing.js';
-import { cancellation, customerDeliveryOtpFor, deliveryOtpBlockedReason, loadOrder, orderInclude, serializeOrder, trackingSteps } from '../../services/orders.js';
+import {
+  cancellation,
+  customerDeliveryOtpFor,
+  customerPickupOtpFor,
+  deliveryOtpBlockedReason,
+  loadOrder,
+  orderInclude,
+  pickupOtpBlockedReason,
+  serializeOrder,
+  trackingSteps,
+} from '../../services/orders.js';
 import { createOrder, customerCancelOrder, rateOrder, statusWhere } from './orders.service.js';
 import { getSettings } from '../../services/settings.js';
 
@@ -14,7 +24,8 @@ import { getSettings } from '../../services/settings.js';
 export const ordersRouter = Router();
 ordersRouter.use(requireCustomer);
 
-const itemsSchema = z.array(z.object({ code: z.string().min(1), quantity: z.number().positive() })).min(1);
+const itemsSchema = z.array(z.object({ code: z.string().min(1), quantity: z.number().positive() })).default([]);
+const categoryWeightsSchema = z.record(z.string(), z.number().nonnegative()).optional();
 const inlineAddress = z.object({
   line1: z.string().min(3),
   line2: z.string().optional(),
@@ -30,7 +41,14 @@ ordersRouter.post(
   '/quote',
   asyncHandler(async (req, res) => {
     const body = parseBody(
-      z.object({ items: itemsSchema, isExpress: z.boolean().optional(), pickupDate: z.coerce.date().optional(), promoCode: z.string().optional() }),
+      z.object({
+        items: itemsSchema,
+        categoryWeights: categoryWeightsSchema,
+        isExpress: z.boolean().optional(),
+        pickupDate: z.coerce.date().optional(),
+        promoCode: z.string().optional(),
+        paymentMethod: z.enum(['UPI', 'CARD', 'COD', 'WALLET']).optional(),
+      }),
       req.body,
     );
     res.json(await buildQuote({ ...body, pickupDate: body.pickupDate ?? new Date(), customerId: req.user!.customerId }));
@@ -44,13 +62,14 @@ ordersRouter.post(
       z.object({
         code: z.string().min(2),
         items: itemsSchema,
+        categoryWeights: categoryWeightsSchema,
         isExpress: z.boolean().optional(),
         /** lets the cart check a prepaid-only coupon before placing the order */
         paymentMethod: z.enum(['UPI', 'CARD', 'COD', 'WALLET']).optional(),
       }),
       req.body,
     );
-    const quote = await buildQuote({ items: body.items, isExpress: body.isExpress, pickupDate: new Date() });
+    const quote = await buildQuote({ items: body.items, categoryWeights: body.categoryWeights, isExpress: body.isExpress, pickupDate: new Date() });
     const result = await validatePromotion(body.code, {
       subtotal: quote.subtotal,
       deliveryFee: quote.deliveryFee,
@@ -69,6 +88,7 @@ ordersRouter.post(
       z
         .object({
           items: itemsSchema,
+          categoryWeights: categoryWeightsSchema,
           addressId: z.string().optional(),
           address: inlineAddress.optional(),
           pickupDate: z.coerce.date(),
@@ -145,10 +165,20 @@ ordersRouter.get(
       tracking: trackingSteps(order.status),
       rider: s.rider,
       deliveryEta: s.deliveryEta,
-      // Same rule as the order view: a cash order only reveals the handover
-      // OTP once it has been paid for.
-      otps: { pickup: order.customerPickupOtp, delivery: customerDeliveryOtpFor(order) },
+      // Online orders reveal Pickup OTP only after weight verification & payment;
+      // COD orders reveal Delivery OTP only after payment is settled.
+      otps: { pickup: customerPickupOtpFor(order), delivery: customerDeliveryOtpFor(order) },
+      pickupOtpBlockedReason: pickupOtpBlockedReason(order),
       deliveryOtpBlockedReason: deliveryOtpBlockedReason(order),
+      estimatedWeightKg: order.estimatedWeightKg,
+      actualWeightKg: order.actualWeightKg,
+      estimatedTotal: order.estimatedTotal ?? order.total,
+      weightConfirmedAt: order.weightConfirmedAt,
+      pickupPhotos: order.pickupPhotos ?? [],
+      categoryWeights: order.categoryWeights ?? [],
+      pricing: s.pricing,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
       canCancel: cancel.canCancel,
       cancelBlockedReason: cancel.reason,
       map: {

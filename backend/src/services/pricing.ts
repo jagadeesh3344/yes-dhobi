@@ -49,6 +49,7 @@ export interface CategoryBreakdownEntry {
   actualWeightKg: number | null;
   itemsCount: number;
   subtotal: number;
+  photos?: string[];
 }
 
 export interface Quote {
@@ -367,6 +368,7 @@ export interface VerifyCategoryInput {
   code?: string;
   weightKg?: number;
   items?: { code: string; quantity: number }[];
+  photos?: string[];
 }
 
 export interface RiderVerificationInput {
@@ -396,14 +398,20 @@ export async function repriceOrderFromVerification(input: RiderVerificationInput
   if (!order) throw notFound('Order');
 
   // Upload any inline data-URL photos to S3 at full resolution; pass existing URLs through
-  const rawPhotos = [...(input.photos ?? []), ...(input.photo ? [input.photo] : [])];
+  const categoryPhotoInputs = (input.categories ?? []).flatMap((c) => c.photos ?? []);
+  const rawPhotos = [...(input.photos ?? []), ...(input.photo ? [input.photo] : []), ...categoryPhotoInputs];
+  const resolvedPhotoMap = new Map<string, string>();
   const uploadedUrls: string[] = [];
   if (rawPhotos.length) {
     const docMap = Object.fromEntries(rawPhotos.map((p, idx) => [`photo_${idx}`, p]));
     const stored = await materializeDocuments(docMap, `orders/${order.id}/pickup`);
     for (let i = 0; i < rawPhotos.length; i++) {
+      const raw = rawPhotos[i]!;
       const url = stored[`photo_${i}`];
-      if (url) uploadedUrls.push(url);
+      if (url) {
+        resolvedPhotoMap.set(raw, url);
+        uploadedUrls.push(url);
+      }
     }
   }
   const existingPhotos = input.replacePhotos ? [] : (order.pickupPhotos ?? []);
@@ -530,6 +538,15 @@ export async function repriceOrderFromVerification(input: RiderVerificationInput
       const catItems = itemsByCat.get(cat.id) ?? [];
       const itemsCountForCat = catItems.reduce((s, r) => s + Math.round(r.quantity), 0);
       const prev = breakdownByCat.get(cat.id);
+      const resolvedCatPhotos = cIn.photos?.length
+        ? [
+            ...new Set(
+              cIn.photos
+                .map((p) => resolvedPhotoMap.get(p) ?? p)
+                .filter((u) => Boolean(u)),
+            ),
+          ]
+        : prev?.photos;
 
       if (isKg) {
         const wKg = round2(Number(cIn.weightKg ?? prev?.actualWeightKg ?? prev?.estimatedWeightKg ?? 0));
@@ -546,6 +563,7 @@ export async function repriceOrderFromVerification(input: RiderVerificationInput
           actualWeightKg: wKg,
           itemsCount: itemsCountForCat,
           subtotal: round2(wKg * Number(cat.basePrice)),
+          ...(resolvedCatPhotos?.length ? { photos: resolvedCatPhotos } : {}),
         });
       } else {
         const pieceSub = round2(catItems.reduce((s, r) => s + r.lineTotal, 0));
@@ -559,6 +577,7 @@ export async function repriceOrderFromVerification(input: RiderVerificationInput
           actualWeightKg: null,
           itemsCount: itemsCountForCat,
           subtotal: pieceSub,
+          ...(resolvedCatPhotos?.length ? { photos: resolvedCatPhotos } : {}),
         });
       }
     }

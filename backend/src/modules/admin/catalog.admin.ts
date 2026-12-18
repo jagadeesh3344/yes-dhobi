@@ -34,6 +34,8 @@ const serviceBody = z.object({
   sortOrder: z.number().int().optional(),
 });
 
+const RETIRED_LEGACY_CODES = new Set(['dry_iron', 'stain_removal', 'wet_cleaning']);
+
 adminCatalogRouter.get(
   '/services',
   asyncHandler(async (_req, res) => {
@@ -44,8 +46,11 @@ adminCatalogRouter.get(
         _count: { select: { items: true, vendorServices: true } },
       },
     });
+    const visible = rows.filter(
+      (s) => !(RETIRED_LEGACY_CODES.has(s.code) && !s.isActive && s._count.items === 0),
+    );
     res.json({
-      data: rows.map((s) => ({
+      data: visible.map((s) => ({
         ...serializeService(s),
         subCategories: s.subCategories,
         itemCount: s._count.items,
@@ -74,6 +79,20 @@ adminCatalogRouter.post(
         sortOrder: b.sortOrder ?? (await prisma.serviceCategory.count()) + 1,
       },
     });
+    // Enable newly created category across active vendors so orders using it can dispatch immediately
+    const activeVendors = await prisma.vendor.findMany({ where: { status: 'ACTIVE' }, select: { id: true } });
+    if (activeVendors.length > 0) {
+      await prisma.vendorService.createMany({
+        data: activeVendors.map((v) => ({
+          vendorId: v.id,
+          serviceCategoryId: row.id,
+          price: row.basePrice,
+          unit: row.rateUnit === 'KG' ? 'kg' : row.rateUnit === 'PAIR' ? 'pair' : 'piece',
+          isEnabled: true,
+        })),
+        skipDuplicates: true,
+      });
+    }
     emitCatalogUpdated('service');
     res.status(201).json(serializeService(row));
   }),
@@ -139,8 +158,11 @@ adminCatalogRouter.delete(
       res.json({ message: 'Service is referenced by orders; it has been deactivated instead of deleted' });
       return;
     }
-    await prisma.catalogItem.deleteMany({ where: { serviceCategoryId: id } });
-    await prisma.serviceCategory.delete({ where: { id } });
+    await prisma.$transaction([
+      prisma.vendorService.deleteMany({ where: { serviceCategoryId: id } }),
+      prisma.catalogItem.deleteMany({ where: { serviceCategoryId: id } }),
+      prisma.serviceCategory.delete({ where: { id } }),
+    ]);
     emitCatalogUpdated('service');
     res.json({ message: 'Service deleted' });
   }),

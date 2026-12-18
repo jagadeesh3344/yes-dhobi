@@ -446,6 +446,7 @@ const verifyCategorySchema = z.object({
   code: z.string().optional(),
   weightKg: z.number().nonnegative().max(200).optional(),
   items: z.array(z.object({ code: z.string().min(1), quantity: z.number().nonnegative() })).optional(),
+  photos: z.array(z.string().min(1)).max(8).optional(),
 });
 
 /** Rider uploads clothes photos, weighs/updates categories at doorstep, and triggers exact billing. */
@@ -496,6 +497,14 @@ ridersRouter.post(
         message: `${result.allPhotos.length} garment photo(s) are ready to review on order ${full.orderNumber}.`,
         type: 'ORDER',
         data: { orderId: full.id },
+      });
+    }
+    if (result.allPhotos.length > 0) {
+      await notifyAdmins({
+        title: `Pickup Photos Uploaded • ${full.orderNumber}`,
+        message: `Pickup rider uploaded ${result.allPhotos.length} garment photo(s) (${result.totalActualWeightKg} kg • ₹${result.total}).`,
+        type: 'ORDER',
+        data: { orderId: full.id, pickupPhotosCount: result.allPhotos.length },
       });
     }
     res.json(serializeOrder(full, 'rider', req.user!.riderId));

@@ -1041,14 +1041,16 @@ async function retryUnassignedRiderOrders(now: Date) {
   lastRetrySweep = nowMs;
 
   const retryCutoff = dayjs(now).subtract(10, 'second').toDate();
+  const staleOrderCutoff = dayjs(now).subtract(2, 'hour').toDate();
   const escalationCutoff = dayjs(now).subtract(10, 'minute').toDate();
 
   const pendingOrders = await prisma.order.findMany({
     where: {
       status: 'PENDING_PICKUP',
       pickupRiderId: null,
-      createdAt: { lt: retryCutoff },
+      createdAt: { gte: staleOrderCutoff, lt: retryCutoff },
     },
+    orderBy: { createdAt: 'desc' },
     select: { id: true, orderNumber: true, createdAt: true },
     take: 10,
   });
@@ -1082,12 +1084,23 @@ async function retryUnassignedRiderOrders(now: Date) {
         logger.warn({ err, orderId: o.id }, 'auto-retry pickup dispatch failed'),
       );
     } else if (dayjs(o.createdAt).isBefore(escalationCutoff)) {
-      await notifyAdmins({
-        title: 'CRITICAL: Rider Search Exhausted',
-        message: `Order ${o.orderNumber} placed over 10m ago has NO rider assigned after 5 auto-retries. Please assign manually!`,
-        type: 'RIDER',
-        data: { orderId: o.id, critical: true },
+      const alreadyEscalated = await prisma.orderEvent.findFirst({
+        where: { orderId: o.id, type: 'DISPATCH_ESCALATED' },
+        select: { id: true },
       });
+      if (!alreadyEscalated) {
+        await addEvent(prisma, o.id, {
+          type: 'DISPATCH_ESCALATED',
+          title: 'Rider search exhausted — escalated to admin',
+          description: `Order ${o.orderNumber} remained unassigned after 5 auto-retries.`,
+        });
+        await notifyAdmins({
+          title: 'CRITICAL: Rider Search Exhausted',
+          message: `Order ${o.orderNumber} placed over 10m ago has NO rider assigned after 5 auto-retries. Please assign manually!`,
+          type: 'RIDER',
+          data: { orderId: o.id, critical: true },
+        });
+      }
     }
   }
 }

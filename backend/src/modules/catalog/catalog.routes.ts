@@ -21,7 +21,7 @@ export const catalogRouter = Router();
  * authenticated route is on a different router and is untouched.
  */
 catalogRouter.use((_req, res, next) => {
-  res.set('Cache-Control', 'public, max-age=5, must-revalidate');
+  res.set('Cache-Control', 'public, max-age=0, must-revalidate');
   next();
 });
 

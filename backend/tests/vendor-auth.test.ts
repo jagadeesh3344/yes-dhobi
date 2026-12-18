@@ -198,6 +198,43 @@ describe('credentials stay dead until an admin approves', () => {
     expect(byPhone.status).toBe(403);
   });
 
+  it('allows a rejected vendor to re-apply with the same mobile number and login after approval', async () => {
+    const { phone, body: first } = await register('Rejected Reapply First');
+    await reject(first.vendorId, 'Blurred Aadhaar photo');
+
+    // Re-applying with the same mobile number resets to PENDING_VERIFICATION
+    const reapply = await api()
+      .post('/api/v1/vendors')
+      .send(registrationPayload(phone, 'Rejected Reapply Updated', { password: 'NewPass@123' }));
+    expect(reapply.status).toBe(201);
+    expect(reapply.body.vendorId).toBe(first.vendorId);
+    expect(reapply.body.registrationId).toBe(first.registrationId);
+    expect(reapply.body.status).toBe('PENDING_VERIFICATION');
+
+    // Still locked out until the new application is approved
+    const pendingLogin = await api()
+      .post('/api/v1/auth/vendor/login')
+      .send({ phone, password: 'NewPass@123' });
+    expect(pendingLogin.status).toBe(403);
+
+    // Once approved, the vendor can sign in with the new password
+    await approve(reapply.body.vendorId);
+    const approvedLogin = await api()
+      .post('/api/v1/auth/vendor/login')
+      .send({ phone, password: 'NewPass@123' });
+    expect(approvedLogin.status).toBe(200);
+    expect(approvedLogin.body.vendor.shopName).toBe('Rejected Reapply Updated');
+    expect(approvedLogin.body.vendor.status).toBe('ACTIVE');
+  });
+
+  it('still blocks duplicate registration for an active or pending vendor', async () => {
+    const { phone } = await register('Active Duplicate Check');
+    const dup = await api()
+      .post('/api/v1/vendors')
+      .send(registrationPayload(phone, 'Duplicate Attempt'));
+    expect(dup.status).toBe(409);
+  });
+
   it('checks the password as well as the approval status', async () => {
     const { body } = await register('Wrong Password Laundry');
     await approve(body.vendorId);

@@ -258,6 +258,35 @@ export function transformFormDataToApiPayload(formData: RegistrationFormData, zo
   };
 }
 
+async function extractErrorMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const errData = await response.json();
+    if (errData?.message) return String(errData.message);
+    if (errData?.error) {
+      return typeof errData.error === 'string' ? errData.error : JSON.stringify(errData.error);
+    }
+  } catch {
+    // Response was not JSON; keep fallback status message.
+  }
+  return fallback;
+}
+
+async function postRegistration(endpoint: string, payload: ReturnType<typeof transformFormDataToApiPayload>) {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (response.ok) {
+    return await response.json();
+  }
+  const msg = await extractErrorMessage(response, `Server error (${response.status} ${response.statusText})`);
+  throw new Error(msg);
+}
+
 export async function submitVendorRegistration(formData: RegistrationFormData) {
   // Zone ids are resolved from the API so a selected area maps to the zone the
   // vendor actually picked.
@@ -267,63 +296,22 @@ export async function submitVendorRegistration(formData: RegistrationFormData) {
   // The payload carries Aadhaar and bank account numbers plus base64 document
   // scans, so it is never written to the browser console.
 
-  // First try the same-origin API path (proxied to the backend).
+  // First try the same-origin API path (proxied to the backend), then fall back
+  // directly to api.yesdhobi.com if the proxy fails or rejects against a stale backend.
   try {
-    const response = await fetch(PRIMARY_API_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-
-    if (response.ok) {
-      return await response.json();
-    }
-
-    let errorMsg = `API Error (${response.status} ${response.statusText})`;
+    return await postRegistration(PRIMARY_API_ENDPOINT, payload);
+  } catch (primaryErr: any) {
+    console.warn('Primary vendor registration request failed, trying direct API endpoint');
     try {
-      const errData = await response.json();
-      if (errData?.message) errorMsg = errData.message;
-      else if (errData?.error) errorMsg = typeof errData.error === 'string' ? errData.error : JSON.stringify(errData.error);
-    } catch {
-      // JSON parse error
+      return await postRegistration(DIRECT_ALB_ENDPOINT, payload);
+    } catch (fallbackErr: any) {
+      // Prefer the fallback API's own error if it responded with a specific reason;
+      // only fall back to primaryErr when the direct call itself had a network error.
+      const fallbackMsg = fallbackErr?.message;
+      const isNetworkError = !fallbackMsg || /failed to fetch|network|load failed/i.test(fallbackMsg);
+      const reason = isNetworkError ? (primaryErr?.message || fallbackMsg || 'Unknown error') : fallbackMsg;
+      const cleanReason = String(reason).replace(/^Failed to submit registration:\s*/i, '');
+      throw new Error(`Failed to submit registration: ${cleanReason}`);
     }
-
-    // Try fallback direct ALB endpoint if relative URL failed
-    return await submitToFallbackEndpoint(payload, errorMsg);
-  } catch (err: any) {
-    console.warn('Primary vendor registration request failed, trying fallback endpoint');
-    return await submitToFallbackEndpoint(payload, err?.message || 'Network error');
-  }
-}
-
-async function submitToFallbackEndpoint(payload: ReturnType<typeof transformFormDataToApiPayload>, originalError: string) {
-  try {
-    const response = await fetch(DIRECT_ALB_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-
-    if (response.ok) {
-      return await response.json();
-    }
-
-    let errorMsg = `Server error (${response.status} ${response.statusText})`;
-    try {
-      const errData = await response.json();
-      if (errData?.message) errorMsg = errData.message;
-      else if (errData?.error) errorMsg = typeof errData.error === 'string' ? errData.error : JSON.stringify(errData.error);
-    } catch {
-      // JSON parse error
-    }
-    throw new Error(errorMsg);
-  } catch (fallbackErr: any) {
-    throw new Error(`Failed to submit registration: ${originalError || fallbackErr?.message || 'Unknown error'}`);
   }
 }

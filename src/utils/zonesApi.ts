@@ -17,8 +17,7 @@ export interface Zone {
 }
 
 const ZONES_ENDPOINT = '/api/v1/catalog/zones';
-const DIRECT_ZONES_ENDPOINT =
-  'http://yesdhobi-alb-648458477.ap-southeast-2.elb.amazonaws.com/api/v1/catalog/zones';
+const DIRECT_ZONES_ENDPOINT = 'https://api.yesdhobi.com/api/v1/catalog/zones';
 
 /**
  * Used only when the API cannot be reached, so the form stays usable offline.

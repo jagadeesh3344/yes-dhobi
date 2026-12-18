@@ -97,6 +97,50 @@ describe('Hybrid Weight + Piece Pricing & Catalog CRUD', () => {
     expect(siLine.unitPrice).toBe(55);
   });
 
+  it('keeps exactly 6 core service categories (2 KG + 4 piece) and syncs category/item CRUD live', async () => {
+    const svcRes = await api().get('/api/v1/catalog/services');
+    expect(svcRes.status).toBe(200);
+    const codes = svcRes.body.data.map((s: { code: string }) => s.code);
+    expect(codes).toEqual([
+      'wash_fold',
+      'wash_iron',
+      'steam_iron',
+      'dry_cleaning',
+      'shoe_cleaning',
+      'households',
+    ]);
+    const kgServices = svcRes.body.data.filter((s: { rateUnit: string }) => s.rateUnit === 'KG');
+    expect(kgServices.map((s: { code: string }) => s.code)).toEqual(['wash_fold', 'wash_iron']);
+
+    // Create a temporary 7th category + item, verify live in /catalog/*, then delete and verify removal
+    const newCat = await api()
+      .post('/api/v1/admin/services')
+      .set(auth(adminToken))
+      .send({ name: 'Curtain Spa', rateUnit: '/item', basePrice: 150, status: 'Active' });
+    expect(newCat.status).toBe(201);
+
+    const newItem = await api()
+      .post('/api/v1/admin/items')
+      .set(auth(adminToken))
+      .send({ serviceCategoryId: newCat.body.id, name: 'Velvet Drape', price: 220 });
+    expect(newItem.status).toBe(201);
+
+    const liveAfterAdd = await api().get('/api/v1/catalog/services');
+    expect(liveAfterAdd.body.data.some((s: { id: number }) => s.id === newCat.body.id)).toBe(true);
+
+    // Delete item -> disappears from /catalog/items immediately
+    const delItem = await api().delete(`/api/v1/admin/items/${newItem.body.id}`).set(auth(adminToken));
+    expect(delItem.status).toBe(200);
+    const itemsAfterDel = await api().get('/api/v1/catalog/items');
+    expect(itemsAfterDel.body.data.some((i: { id: string }) => i.id === newItem.body.id)).toBe(false);
+
+    // Delete category -> disappears from /catalog/services immediately
+    const delCat = await api().delete(`/api/v1/admin/services/${newCat.body.id}`).set(auth(adminToken));
+    expect(delCat.status).toBe(200);
+    const liveAfterDel = await api().get('/api/v1/catalog/services');
+    expect(liveAfterDel.body.data.some((s: { id: number }) => s.id === newCat.body.id)).toBe(false);
+  });
+
   it('allows Admin to create a sub-category and item with approxWeightGrams and rename propagates live', async () => {
     const svcRes = await api().get('/api/v1/catalog/services');
     const washFold = svcRes.body.data.find((s: { code: string }) => s.code === 'wash_fold');

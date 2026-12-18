@@ -98,6 +98,16 @@ adminCatalogRouter.patch(
         sortOrder: b.sortOrder,
       }),
     });
+    if (b.rateUnit === 'KG') {
+      await prisma.catalogItem.updateMany({
+        where: { serviceCategoryId: id },
+        data: { price: 0 },
+      });
+      await prisma.catalogItem.updateMany({
+        where: { serviceCategoryId: id, approxWeightGrams: null },
+        data: { approxWeightGrams: 350 },
+      });
+    }
     emitCatalogUpdated('service');
     res.json(serializeService(row));
   }),
@@ -121,7 +131,10 @@ adminCatalogRouter.delete(
     const id = Number(req.params.id);
     const used = await prisma.orderItem.count({ where: { OR: [{ serviceCategoryId: id }, { catalogItem: { serviceCategoryId: id } }] } });
     if (used > 0) {
-      await prisma.serviceCategory.update({ where: { id }, data: { isActive: false } });
+      await prisma.$transaction([
+        prisma.serviceCategory.update({ where: { id }, data: { isActive: false } }),
+        prisma.catalogItem.updateMany({ where: { serviceCategoryId: id }, data: { isActive: false } }),
+      ]);
       emitCatalogUpdated('service');
       res.json({ message: 'Service is referenced by orders; it has been deactivated instead of deleted' });
       return;

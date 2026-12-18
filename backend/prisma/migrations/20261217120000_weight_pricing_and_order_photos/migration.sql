@@ -97,3 +97,13 @@ SET "price" = 0,
     "updatedAt" = NOW()
 FROM "ServiceCategory" sc
 WHERE ci."serviceCategoryId" = sc."id" AND sc."code" IN ('wash_fold', 'wash_iron');
+
+-- Remove legacy 0-item duplicate categories (keep exact 6 core categories: 2 Per-KG + 4 Per-Piece)
+DELETE FROM "ServiceCategory" sc
+WHERE sc."code" IN ('dry_iron', 'stain_removal', 'wet_cleaning')
+  AND NOT EXISTS (SELECT 1 FROM "CatalogItem" ci WHERE ci."serviceCategoryId" = sc."id")
+  AND NOT EXISTS (SELECT 1 FROM "OrderItem" oi WHERE oi."serviceCategoryId" = sc."id");
+
+UPDATE "ServiceCategory"
+SET "isActive" = false, "updatedAt" = NOW()
+WHERE "code" IN ('dry_iron', 'stain_removal', 'wet_cleaning');

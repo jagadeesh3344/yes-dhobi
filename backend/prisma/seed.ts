@@ -33,17 +33,14 @@ const ADMIN_PARTNERS = [
 ];
 const DEMO_PASSWORD = 'Partner@123';
 
-// ids 1..9 match SERVICE_ID_MAP in the vendor web app
+// 6 core service categories: 2 Per-KG (Wash & Fold, Wash & Iron) + 4 Per-Piece/Pair
 const SERVICES: { code: string; name: string; description: string; rateUnit: RateUnit; basePrice: number; leadTimeHours: number; iconName: string }[] = [
   { code: 'wash_fold', name: 'Wash & Fold', description: 'Everyday wear washed with premium detergent, tumble dried and folded crisp.', rateUnit: 'KG', basePrice: 100, leadTimeHours: 24, iconName: 'WashingMachine' },
   { code: 'wash_iron', name: 'Wash & Iron', description: 'Machine wash and dry followed by high-quality ironing.', rateUnit: 'KG', basePrice: 130, leadTimeHours: 48, iconName: 'Shirt' },
   { code: 'steam_iron', name: 'Steam Iron', description: 'Professional steam pressing for wrinkle-free crisp garments.', rateUnit: 'ITEM', basePrice: 15, leadTimeHours: 24, iconName: 'Wind' },
-  { code: 'dry_iron', name: 'Dry Iron', description: 'Classic dry ironing for cottons and daily wear.', rateUnit: 'ITEM', basePrice: 10, leadTimeHours: 24, iconName: 'Wind' },
   { code: 'dry_cleaning', name: 'Dry Cleaning', description: 'Specialised solvent cleaning for delicate fabrics, suits and designer apparel.', rateUnit: 'ITEM', basePrice: 49, leadTimeHours: 72, iconName: 'Shirt' },
   { code: 'shoe_cleaning', name: 'Shoe Cleaning', description: 'Professional shoe cleaning without harming the material.', rateUnit: 'PAIR', basePrice: 249, leadTimeHours: 48, iconName: 'Footprints' },
-  { code: 'stain_removal', name: 'Stain Removal', description: 'Targeted treatment for tough, stubborn fabric spots.', rateUnit: 'SPOT', basePrice: 80, leadTimeHours: 48, iconName: 'Droplets' },
   { code: 'households', name: 'Household', description: 'Heavy-duty wash for sheets, drapes, quilts and thick blankets.', rateUnit: 'ITEM', basePrice: 120, leadTimeHours: 48, iconName: 'BedDouble' },
-  { code: 'wet_cleaning', name: 'Wet Cleaning', description: 'Gentle water-based cleaning for garments marked dry-clean-only.', rateUnit: 'ITEM', basePrice: 90, leadTimeHours: 72, iconName: 'Droplets' },
 ];
 
 // mirrors customer/lib/state/cart_manager.dart

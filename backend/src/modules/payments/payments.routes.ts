@@ -26,7 +26,7 @@ export const paymentsRouter = Router();
 
 const useRazorpay = () => env.PAYMENT_PROVIDER === 'razorpay' && razorpayConfigured();
 
-async function markPaid(paymentId: string, providerPaymentId: string, meta?: Record<string, unknown>) {
+export async function markPaid(paymentId: string, providerPaymentId: string, meta?: Record<string, unknown>) {
   const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
   if (!payment) throw notFound('Payment');
   if (payment.status === 'PAID') return payment;
@@ -38,9 +38,15 @@ async function markPaid(paymentId: string, providerPaymentId: string, meta?: Rec
     return p;
   });
   const order = await broadcastOrder(payment.orderId);
+  const otpHint =
+    order.status === 'OUT_FOR_DELIVERY'
+      ? ' Your delivery OTP is now unlocked.'
+      : order.status === 'ASSIGNED' || order.status === 'PENDING_PICKUP'
+        ? ' Your pickup OTP is now unlocked.'
+        : '';
   await notifyUser(order.customer.userId, {
     title: 'Payment received',
-    message: `₹${Number(payment.amount)} for order ${order.orderNumber}`,
+    message: `₹${Number(payment.amount)} received for order ${order.orderNumber}.${otpHint}`,
     type: 'ORDER',
     data: { orderId: order.id },
   });
@@ -71,20 +77,38 @@ paymentsRouter.post(
         throw unauthorized('Invalid webhook signature');
       }
 
-      const body = req.body as { event?: string; payload?: { payment?: { entity?: { id: string; order_id: string; status: string; error_description?: string } } } };
+      const body = req.body as {
+        event?: string;
+        payload?: {
+          payment?: { entity?: { id: string; order_id?: string | null; qr_code_id?: string | null; status: string; error_description?: string; notes?: Record<string, string> } };
+          qr_code?: { entity?: { id: string; status?: string; notes?: Record<string, string> } };
+        };
+      };
       const entity = body.payload?.payment?.entity;
-      if (!entity) {
+      const qrEntity = body.payload?.qr_code?.entity;
+
+      const lookupProviderIds = [entity?.order_id, entity?.qr_code_id, qrEntity?.id].filter((v): v is string => Boolean(v));
+      const notePaymentId = entity?.notes?.paymentId ?? qrEntity?.notes?.paymentId;
+
+      if (!lookupProviderIds.length && !notePaymentId) {
         res.json({ received: true });
         return;
       }
-      const payment = await prisma.payment.findFirst({ where: { providerOrderId: entity.order_id }, orderBy: { createdAt: 'desc' } });
+
+      const payment = notePaymentId
+        ? await prisma.payment.findUnique({ where: { id: notePaymentId } })
+        : await prisma.payment.findFirst({ where: { providerOrderId: { in: lookupProviderIds } }, orderBy: { createdAt: 'desc' } });
+
       if (!payment) {
-        logger.warn({ orderId: entity.order_id, event: body.event }, 'razorpay webhook: no matching payment');
+        logger.warn({ lookupProviderIds, event: body.event }, 'razorpay webhook: no matching payment');
         res.json({ received: true });
         return;
       }
-      if (body.event === 'payment.captured' || entity.status === 'captured') await markPaid(payment.id, entity.id, { source: 'webhook', event: body.event });
-      else if (body.event === 'payment.failed') await markFailed(payment.id, entity.error_description ?? 'Payment failed at the gateway');
+      if (body.event === 'payment.captured' || body.event === 'qr_code.credited' || entity?.status === 'captured') {
+        await markPaid(payment.id, entity?.id ?? qrEntity?.id ?? 'qr_credited', { source: 'webhook', event: body.event });
+      } else if (body.event === 'payment.failed') {
+        await markFailed(payment.id, entity?.error_description ?? 'Payment failed at the gateway');
+      }
       res.json({ received: true });
       return;
     }
@@ -211,7 +235,7 @@ paymentsRouter.get(
 
 /** Refund every captured online payment on an order. Safe to call when there are none. */
 export async function refundOrderPayments(orderId: string, reason: string): Promise<number> {
-  const payments = await prisma.payment.findMany({ where: { orderId, status: 'PAID', provider: 'razorpay' } });
+  const payments = await prisma.payment.findMany({ where: { orderId, status: 'PAID', provider: { in: ['razorpay', 'razorpay_qr'] } } });
   let refunded = 0;
   for (const p of payments) {
     if (!p.providerPaymentId) continue;

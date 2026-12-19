@@ -319,4 +319,65 @@ describe('Pay Online Pickup OTP Gate + Rider Photos/Weigh + Vendor Verification'
     const customerCheck = await api().get(`/api/v1/orders/${orderId}`).set(auth(customerToken));
     expect(customerCheck.body.otps.delivery).toMatch(/^\d{4}$/);
   });
+
+  it('generates Dynamic UPI QR for COD delivery and unlocks Customer Delivery OTP after payment webhook', async () => {
+    const rider = await prisma.rider.findFirst({ where: { user: { phone: '+919876543210' } } });
+    const createRes = await api()
+      .post('/api/v1/orders')
+      .set(auth(customerToken))
+      .send({
+        items: [{ code: 'wf_1', quantity: 2 }],
+        categoryWeights: { wash_fold: 2 },
+        addressId,
+        pickupDate: pickupDate(),
+        pickupSlot: '10-12 PM',
+        paymentMethod: 'COD',
+      });
+    expect(createRes.status).toBe(201);
+    const orderId = createRes.body.id;
+
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { status: 'OUT_FOR_DELIVERY', deliveryRiderId: rider!.id },
+    });
+
+    // Delivery OTP is locked before UPI QR payment
+    const beforePay = await api().get(`/api/v1/orders/${orderId}`).set(auth(customerToken));
+    expect(beforePay.body.otps.delivery).toBeNull();
+
+    // Rider generates Dynamic UPI QR (second call reuses the same pending QR)
+    const qr1 = await api().post(`/api/v1/riders/me/orders/${orderId}/cod-qr`).set(auth(riderToken));
+    expect(qr1.status).toBe(201);
+    expect(qr1.body.paid).toBe(false);
+    expect(qr1.body.qrCodeId).toBeTruthy();
+    expect(qr1.body.qrImageUrl).toBeTruthy();
+
+    const qr2 = await api().post(`/api/v1/riders/me/orders/${orderId}/cod-qr`).set(auth(riderToken));
+    expect(qr2.status).toBe(200);
+    expect(qr2.body.qrCodeId).toBe(qr1.body.qrCodeId);
+
+    // Gateway webhook settles payment
+    const hook = await api().post('/api/v1/payments/webhook').send({
+      paymentId: qr1.body.paymentId,
+      providerPaymentId: 'pay_qr_mock_999',
+      status: 'PAID',
+    });
+    expect(hook.status).toBe(200);
+
+    // Rider QR status poll sees paid: true and Customer Delivery OTP unlocks immediately
+    const qrStatus = await api().get(`/api/v1/riders/me/orders/${orderId}/cod-qr/status`).set(auth(riderToken));
+    expect(qrStatus.status).toBe(200);
+    expect(qrStatus.body.paid).toBe(true);
+
+    const afterPay = await api().get(`/api/v1/orders/${orderId}`).set(auth(customerToken));
+    expect(afterPay.body.otps.delivery).toMatch(/^\d{4}$/);
+
+    // Rider completes delivery with the unlocked OTP
+    const delivered = await api()
+      .post(`/api/v1/riders/me/orders/${orderId}/confirm-delivery`)
+      .set(auth(riderToken))
+      .send({ otp: afterPay.body.otps.delivery, collectedCash: true });
+    expect(delivered.status).toBe(200);
+    expect(delivered.body.status).toBe('DELIVERED');
+  });
 });

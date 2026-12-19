@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import dayjs from 'dayjs';
 import type { OrderStatus, PickupRequestStatus, RiderVehicle } from '@prisma/client';
+import { env } from '../../config/env.js';
 import { prisma } from '../../lib/prisma.js';
 import { asyncHandler, paginated, parseBody, parsePagination, parseQuery } from '../../lib/http.js';
 import { badRequest, forbidden, notFound, unprocessable } from '../../lib/errors.js';
@@ -13,6 +15,8 @@ import { addEvent, broadcastOrder, hasReached, loadOrder, orderInclude, serializ
 import { acceptRequest, cancelRiderAssignment, declineRequest, serializeRequest } from '../../services/dispatch.js';
 import { earningsSummary, partyBalance } from '../../services/ledger.js';
 import { repriceOrderFromVerification } from '../../services/pricing.js';
+import { createUpiQrCode, fetchQrPayments, razorpayConfigured } from '../../services/razorpay.js';
+import { markPaid } from '../payments/payments.routes.js';
 import { realtime } from '../../realtime/socket.js';
 import { requestPayout } from '../payouts/payouts.service.js';
 
@@ -543,6 +547,142 @@ ridersRouter.post(
       data: { orderId: full.id },
     });
     res.json(serializeOrder(full, 'rider', req.user!.riderId));
+  }),
+);
+
+const useRazorpayQr = () => env.PAYMENT_PROVIDER === 'razorpay' && razorpayConfigured();
+
+/** Generate or reuse a single-use Razorpay Dynamic UPI QR for a COD order at delivery. */
+ridersRouter.post(
+  '/me/orders/:id/cod-qr',
+  asyncHandler(async (req, res) => {
+    const order = await riderOrder(req.params.id!, req.user!.riderId!);
+    if (order.deliveryRiderId !== req.user!.riderId) throw forbidden('You are not the delivery rider for this order');
+    if (order.paymentMethod !== 'COD') throw unprocessable('Dynamic QR is only for Pay on Delivery orders');
+    if (order.status !== 'OUT_FOR_DELIVERY') throw unprocessable(`Order is ${order.status}, expected OUT_FOR_DELIVERY`);
+    if (order.paymentStatus === 'PAID') {
+      res.json({ paid: true, paymentStatus: 'PAID', amount: Number(order.total), orderNumber: order.orderNumber });
+      return;
+    }
+
+    const amount = Number(order.total);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const existingPending = await prisma.payment.findFirst({
+      where: {
+        orderId: order.id,
+        status: 'PENDING',
+        provider: { in: ['razorpay_qr', 'mock_qr'] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const existingMeta = (existingPending?.meta ?? {}) as { qrImageUrl?: string; expiresAt?: number };
+    if (
+      existingPending &&
+      existingPending.providerOrderId &&
+      existingMeta.qrImageUrl &&
+      Number(existingPending.amount) === amount &&
+      (!existingMeta.expiresAt || existingMeta.expiresAt > nowSec + 60)
+    ) {
+      res.json({
+        paid: false,
+        paymentId: existingPending.id,
+        provider: existingPending.provider,
+        qrCodeId: existingPending.providerOrderId,
+        qrImageUrl: existingMeta.qrImageUrl,
+        amount,
+        expiresAt: existingMeta.expiresAt ?? null,
+        orderNumber: order.orderNumber,
+      });
+      return;
+    }
+
+    const expiresAt = nowSec + 15 * 60;
+    const provider = useRazorpayQr() ? 'razorpay_qr' : 'mock_qr';
+    const payment = await prisma.payment.create({
+      data: {
+        orderId: order.id,
+        customerId: order.customerId,
+        method: 'UPI',
+        amount: order.total,
+        provider,
+        providerOrderId: `pending_${crypto.randomBytes(6).toString('hex')}`,
+      },
+    });
+
+    let qrCodeId = `qr_mock_${crypto.randomBytes(6).toString('hex')}`;
+    let qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=${encodeURIComponent(
+      `upi://pay?pa=yesdhobi@razorpay&pn=Yes%20Dhobi&am=${amount.toFixed(2)}&cu=INR&tn=${order.orderNumber}`,
+    )}`;
+
+    if (useRazorpayQr()) {
+      const qr = await createUpiQrCode({
+        amountRupees: amount,
+        name: `Yes Dhobi ${order.orderNumber}`,
+        description: `Order ${order.orderNumber} Pay on Delivery`,
+        closeByUnix: expiresAt,
+        notes: { orderId: order.id, orderNumber: order.orderNumber, paymentId: payment.id },
+      });
+      qrCodeId = qr.id;
+      qrImageUrl = qr.image_url;
+    }
+
+    await prisma.payment.update({
+      where: { id: payment.id },
+      data: {
+        providerOrderId: qrCodeId,
+        meta: { qrImageUrl, expiresAt, orderNumber: order.orderNumber } as never,
+      },
+    });
+
+    res.status(201).json({
+      paid: false,
+      paymentId: payment.id,
+      provider,
+      qrCodeId,
+      qrImageUrl,
+      amount,
+      expiresAt,
+      orderNumber: order.orderNumber,
+    });
+  }),
+);
+
+/** Poll whether the customer has completed the Dynamic UPI QR payment (checks Razorpay directly as webhook fallback). */
+ridersRouter.get(
+  '/me/orders/:id/cod-qr/status',
+  asyncHandler(async (req, res) => {
+    const order = await riderOrder(req.params.id!, req.user!.riderId!);
+    if (order.deliveryRiderId !== req.user!.riderId) throw forbidden('You are not the delivery rider for this order');
+
+    if (order.paymentStatus !== 'PAID' && useRazorpayQr()) {
+      const qrPayment = await prisma.payment.findFirst({
+        where: { orderId: order.id, status: 'PENDING', provider: 'razorpay_qr' },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (qrPayment?.providerOrderId) {
+        const list = await fetchQrPayments(qrPayment.providerOrderId).catch(() => ({ items: [] }));
+        const captured = list.items?.find((p) => p.status === 'captured');
+        if (captured) {
+          await markPaid(qrPayment.id, captured.id, { source: 'qr_poll', method: captured.method ?? 'upi' });
+          const refreshed = await loadOrder(order.id);
+          res.json({
+            paid: true,
+            paymentStatus: 'PAID',
+            amount: Number(refreshed.total),
+            order: serializeOrder(refreshed, 'rider', req.user!.riderId),
+          });
+          return;
+        }
+      }
+    }
+
+    const paid = order.paymentStatus === 'PAID';
+    res.json({
+      paid,
+      paymentStatus: order.paymentStatus,
+      amount: Number(order.total),
+      ...(paid ? { order: serializeOrder(order, 'rider', req.user!.riderId) } : {}),
+    });
   }),
 );
 

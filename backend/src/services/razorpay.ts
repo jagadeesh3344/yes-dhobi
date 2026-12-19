@@ -66,6 +66,47 @@ export interface RazorpayPayment {
 
 export const fetchPayment = (paymentId: string) => call<RazorpayPayment>(`/payments/${paymentId}`, { method: 'GET' });
 
+export interface RazorpayQrCode {
+  id: string;
+  entity: string;
+  status: 'active' | 'closed';
+  usage: 'single_use' | 'multiple_use';
+  type: 'upi_qr';
+  image_url: string;
+  payment_amount: number;
+  payments_amount_received: number;
+  payments_count_received: number;
+  close_by?: number | null;
+}
+
+export function createUpiQrCode(input: {
+  amountRupees: number;
+  name: string;
+  description: string;
+  closeByUnix?: number;
+  notes?: Record<string, string>;
+}) {
+  return call<RazorpayQrCode>('/payments/qr_codes', {
+    method: 'POST',
+    body: {
+      type: 'upi_qr',
+      name: input.name.slice(0, 80),
+      usage: 'single_use',
+      fixed_amount: true,
+      payment_amount: toPaise(input.amountRupees),
+      description: input.description.slice(0, 255),
+      ...(input.closeByUnix ? { close_by: input.closeByUnix } : {}),
+      notes: input.notes,
+    },
+  });
+}
+
+export const fetchUpiQrCode = (qrCodeId: string) =>
+  call<RazorpayQrCode>(`/payments/qr_codes/${qrCodeId}`, { method: 'GET' });
+
+export const fetchQrPayments = (qrCodeId: string) =>
+  call<{ items: RazorpayPayment[] }>(`/payments/qr_codes/${qrCodeId}/payments`, { method: 'GET' });
+
 export const refund = (paymentId: string, amountRupees?: number) =>
   call<{ id: string; amount: number; status: string }>(`/payments/${paymentId}/refund`, {
     method: 'POST',

@@ -73,9 +73,9 @@ export interface Quote {
 
 const DEFAULT_GRAMS_PER_ITEM = 350;
 
-function roundHalfKg(kg: number): number {
+function roundKg(kg: number): number {
   if (kg <= 0) return 0;
-  return Math.max(0.5, Math.round(kg * 2) / 2);
+  return Math.round(kg * 1000) / 1000;
 }
 
 function applySurcharge(rule: SurchargeRule, subtotal: number): number {
@@ -297,7 +297,7 @@ export async function buildQuote(input: QuoteInput): Promise<Quote> {
     const rate = Number(cat.basePrice);
     if (cat.rateUnit === 'KG') {
       const explicitWeight = input.categoryWeights?.[cat.code] ?? input.categoryWeights?.[String(cat.id)];
-      const weightKg = round2(explicitWeight && explicitWeight > 0 ? explicitWeight : roundHalfKg(entry.suggestedWeightKg));
+      const weightKg = roundKg(explicitWeight && explicitWeight > 0 ? explicitWeight : entry.suggestedWeightKg);
       const catSubtotal = round2(weightKg * rate);
       subtotal = round2(subtotal + catSubtotal);
       totalWeightKg = round2(totalWeightKg + weightKg);

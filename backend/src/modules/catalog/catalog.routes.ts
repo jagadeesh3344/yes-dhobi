@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../../lib/prisma.js';
 import { asyncHandler } from '../../lib/http.js';
-import { getSettings } from '../../services/settings.js';
+import { getSettings, resolveDeliveryFeeTiers } from '../../services/settings.js';
 
 /** Public, read-only reference data used by all clients. */
 export const catalogRouter = Router();
@@ -176,15 +176,21 @@ catalogRouter.get(
   '/config',
   asyncHandler(async (_req, res) => {
     const s = await getSettings();
+    const deliveryFeeTiers = resolveDeliveryFeeTiers(s.deliveryFeeTiers);
+    const freeTier = deliveryFeeTiers.find((t) => t.fee === 0);
+    const paidTiers = deliveryFeeTiers.filter((t) => t.fee > 0);
+    const lowestPaidTier = paidTiers[0];
+    const secondPaidTier = paidTiers[1];
     res.json({
       brandName: s.brandName,
       supportEmail: s.supportEmail,
       supportPhone: s.supportPhone,
       operatingHours: s.operatingHours,
-      minOrderForFreePickup: s.minOrderForFreePickup,
-      freeDeliveryThreshold: 600,
-      midTierDeliveryFee: 60,
-      deliveryFee: s.deliveryFee,
+      minOrderForFreePickup: secondPaidTier ? secondPaidTier.minOrder : (freeTier ? freeTier.minOrder : s.minOrderForFreePickup),
+      freeDeliveryThreshold: freeTier ? freeTier.minOrder : (deliveryFeeTiers.length === 0 ? 0 : 600),
+      midTierDeliveryFee: secondPaidTier ? secondPaidTier.fee : 0,
+      deliveryFee: lowestPaidTier ? lowestPaidTier.fee : (deliveryFeeTiers.length === 0 ? 0 : s.deliveryFee),
+      deliveryFeeTiers,
       taxPercent: s.taxPercent,
       referralBonus: s.referralBonus,
       maintenanceMode: s.maintenanceMode,

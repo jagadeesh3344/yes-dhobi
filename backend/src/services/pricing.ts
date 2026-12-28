@@ -4,7 +4,7 @@ import { prisma } from '../lib/prisma.js';
 import { badRequest, notFound, unprocessable } from '../lib/errors.js';
 import { round2 } from '../lib/utils.js';
 import { materializeDocuments } from './storage.js';
-import { getSettings } from './settings.js';
+import { computeDeliveryFeeFromTiers, getSettings, resolveDeliveryFeeTiers } from './settings.js';
 
 export interface QuoteItemInput {
   /** catalog item code (e.g. wf_1) or id */
@@ -175,13 +175,8 @@ export async function computeTotalsFromSubtotal(opts: {
     }
   }
   const surcharge = round2(surchargeBreakdown.reduce((s, b) => s + b.amount, 0));
-  // Tiered delivery fee: < ₹299 => ₹120 (settings.deliveryFee), ₹299–₹599 => ₹60, >= ₹600 => ₹0 (free)
-  const deliveryFee =
-    subtotal <= 0 || subtotal >= 600
-      ? 0
-      : subtotal >= settings.minOrderForFreePickup
-        ? 60
-        : round2(settings.deliveryFee);
+  const deliveryTiers = resolveDeliveryFeeTiers(settings.deliveryFeeTiers);
+  const deliveryFee = computeDeliveryFeeFromTiers(subtotal, deliveryTiers);
 
   let discount = 0;
   let promo: Quote['promo'] = null;

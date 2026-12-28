@@ -6,6 +6,12 @@ import { asyncHandler, parseBody } from '../../lib/http.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import { compact } from '../../lib/utils.js';
 import { realtime } from '../../realtime/socket.js';
+import {
+  type DeliveryFeeTier,
+  getSettings,
+  invalidateSettings,
+  resolveDeliveryFeeTiers,
+} from '../../services/settings.js';
 import { serializePromotion, serializeService, serializeSurcharge } from './serializers.js';
 
 /** Admin: service categories, sub-categories, catalog items, zones, promotions, surcharges. */
@@ -544,5 +550,88 @@ adminCatalogRouter.delete(
   asyncHandler(async (req, res) => {
     await prisma.surchargeRule.delete({ where: { id: req.params.id } });
     res.json({ message: 'Rule deleted' });
+  }),
+);
+
+// ---- Delivery Fee Tiers -------------------------------------------------------
+
+const deliveryTierBody = z.object({
+  minOrder: z.number().min(0),
+  maxOrder: z.number().min(0).nullable().optional(),
+  fee: z.number().min(0),
+});
+
+async function saveDeliveryTiers(tiers: DeliveryFeeTier[]) {
+  const sorted = [...tiers].sort((a, b) => a.minOrder - b.minOrder);
+  const freeTier = sorted.find((t) => t.fee === 0);
+  const lowestPaidTier = sorted.find((t) => t.fee > 0);
+  await prisma.platformSettings.upsert({
+    where: { id: 1 },
+    update: {
+      deliveryFeeTiers: sorted as never,
+      ...(lowestPaidTier ? { deliveryFee: lowestPaidTier.fee } : { deliveryFee: 0 }),
+      ...(freeTier ? { minOrderForFreePickup: freeTier.minOrder } : {}),
+    },
+    create: { id: 1, deliveryFeeTiers: sorted as never },
+  });
+  invalidateSettings();
+  emitCatalogUpdated('delivery-tiers');
+  return sorted;
+}
+
+adminCatalogRouter.get(
+  '/delivery-tiers',
+  asyncHandler(async (_req, res) => {
+    const s = await getSettings(true);
+    res.json({ data: resolveDeliveryFeeTiers(s.deliveryFeeTiers) });
+  }),
+);
+
+adminCatalogRouter.post(
+  '/delivery-tiers',
+  asyncHandler(async (req, res) => {
+    const b = parseBody(deliveryTierBody, req.body);
+    const s = await getSettings(true);
+    const current = resolveDeliveryFeeTiers(s.deliveryFeeTiers);
+    const created: DeliveryFeeTier = {
+      id: `tier-${Date.now()}`,
+      minOrder: b.minOrder,
+      maxOrder: b.maxOrder ?? null,
+      fee: b.fee,
+    };
+    const next = await saveDeliveryTiers([...current, created]);
+    res.status(201).json({ data: next, tier: created });
+  }),
+);
+
+adminCatalogRouter.patch(
+  '/delivery-tiers/:id',
+  asyncHandler(async (req, res) => {
+    const b = parseBody(deliveryTierBody.partial(), req.body);
+    const s = await getSettings(true);
+    const current = resolveDeliveryFeeTiers(s.deliveryFeeTiers);
+    const idx = current.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) throw notFound('Delivery tier');
+    const updated: DeliveryFeeTier = {
+      ...current[idx]!,
+      ...(b.minOrder !== undefined ? { minOrder: b.minOrder } : {}),
+      ...(b.maxOrder !== undefined ? { maxOrder: b.maxOrder } : {}),
+      ...(b.fee !== undefined ? { fee: b.fee } : {}),
+    };
+    current[idx] = updated;
+    const next = await saveDeliveryTiers(current);
+    res.json({ data: next, tier: updated });
+  }),
+);
+
+adminCatalogRouter.delete(
+  '/delivery-tiers/:id',
+  asyncHandler(async (req, res) => {
+    const s = await getSettings(true);
+    const current = resolveDeliveryFeeTiers(s.deliveryFeeTiers);
+    const filtered = current.filter((t) => t.id !== req.params.id);
+    if (filtered.length === current.length) throw notFound('Delivery tier');
+    const next = await saveDeliveryTiers(filtered);
+    res.json({ data: next, message: 'Delivery tier deleted' });
   }),
 );

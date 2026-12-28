@@ -81,6 +81,12 @@ export function getIo(): Server | null {
   return io;
 }
 
+export function isUserConnected(userId: string): boolean {
+  if (!io || !userId) return false;
+  const room = io.sockets.adapter.rooms.get(`user:${userId}`);
+  return Boolean(room && room.size > 0);
+}
+
 export const realtime = {
   toAll(event: string, payload: unknown) {
     io?.emit(event, payload);

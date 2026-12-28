@@ -5,7 +5,7 @@ import { prisma } from '../lib/prisma.js';
 import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { distanceKm, initials, round2 } from '../lib/utils.js';
 import { logger } from '../lib/logger.js';
-import { realtime } from '../realtime/socket.js';
+import { isUserConnected, realtime } from '../realtime/socket.js';
 import { notifyAdmins, notifyUser } from './notifications.js';
 import { addEvent, broadcastOrder, loadOrder, orderInclude, transitionOrder } from './orders.js';
 import { riderLegPayout } from './pricing.js';
@@ -122,7 +122,7 @@ async function rankRiders(
       user: { status: 'ACTIVE' },
       ...(exclude.length ? { id: { notIn: exclude } } : {}),
     },
-    select: { id: true, zoneId: true, currentLat: true, currentLng: true, rating: true, lastLocationAt: true },
+    select: { id: true, userId: true, zoneId: true, currentLat: true, currentLng: true, rating: true, lastLocationAt: true },
   });
 
   // A position we have not heard in a while is not a position. Such riders stay
@@ -133,11 +133,13 @@ async function rankRiders(
   const mapped = riders.map((r) => {
     const fresh = r.lastLocationAt != null && dayjs(r.lastLocationAt).isAfter(freshAfter);
     const sameZone = order.zoneId != null && r.zoneId === order.zoneId;
+    const connected = isUserConnected(r.userId);
     return {
       id: r.id,
       rating: r.rating,
       fresh,
       sameZone,
+      connected,
       distance:
         fresh && origin.lat != null && origin.lng != null && r.currentLat != null && r.currentLng != null
           ? round2(distanceKm(origin.lat, origin.lng, r.currentLat, r.currentLng))
@@ -149,9 +151,11 @@ async function rankRiders(
   const candidates = withinRadius.length > 0 ? withinRadius : mapped;
 
   return candidates
-    // Fresh GPS + nearest first; same-zone tiebreaker; stale/unlocated riders last
+    // Connected socket first (so closed/stale apps don't burn 15s each),
+    // then fresh GPS + nearest first; same-zone tiebreaker; stale riders last
     .sort(
       (a, b) =>
+        Number(b.connected) - Number(a.connected) ||
         (a.distance ?? 9999) - (b.distance ?? 9999) ||
         Number(b.fresh) - Number(a.fresh) ||
         Number(b.sameZone) - Number(a.sameZone) ||
@@ -202,17 +206,18 @@ async function rankVendors(
           : null;
       const sameCity = Boolean(order.city && v.city && v.city.toLowerCase().trim() === order.city.toLowerCase().trim());
       const load = v._count.orders / Math.max(1, v.dailyCapacityKg / 5);
+      const connected = isUserConnected(v.userId);
       const UNPINNED = 10_000;
-      return { id: v.id, distance, sameCity, score: distance == null ? UNPINNED + load * 2 : distance + load * 2 };
+      return { id: v.id, distance, sameCity, connected, score: distance == null ? UNPINNED + load * 2 : distance + load * 2 };
     });
 
   let candidates = scored
     .filter((v) => (v.distance == null ? (v.sameCity || !order.city) : v.distance <= radiusKm))
-    .sort((a, b) => a.score - b.score);
+    .sort((a, b) => Number(b.connected) - Number(a.connected) || a.score - b.score);
 
   // Fallback: if distance filter excluded all active partners, keep available active partners sorted by score
   if (candidates.length === 0 && scored.length > 0) {
-    candidates = scored.sort((a, b) => a.score - b.score);
+    candidates = scored.sort((a, b) => Number(b.connected) - Number(a.connected) || a.score - b.score);
   }
 
   return candidates

@@ -182,6 +182,8 @@ catalogRouter.get(
       supportPhone: s.supportPhone,
       operatingHours: s.operatingHours,
       minOrderForFreePickup: s.minOrderForFreePickup,
+      freeDeliveryThreshold: 600,
+      midTierDeliveryFee: 60,
       deliveryFee: s.deliveryFee,
       taxPercent: s.taxPercent,
       referralBonus: s.referralBonus,

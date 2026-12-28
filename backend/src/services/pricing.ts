@@ -175,7 +175,13 @@ export async function computeTotalsFromSubtotal(opts: {
     }
   }
   const surcharge = round2(surchargeBreakdown.reduce((s, b) => s + b.amount, 0));
-  const deliveryFee = subtotal >= settings.minOrderForFreePickup ? 0 : round2(settings.deliveryFee);
+  // Tiered delivery fee: < ₹299 => ₹120 (settings.deliveryFee), ₹299–₹599 => ₹60, >= ₹600 => ₹0 (free)
+  const deliveryFee =
+    subtotal <= 0 || subtotal >= 600
+      ? 0
+      : subtotal >= settings.minOrderForFreePickup
+        ? 60
+        : round2(settings.deliveryFee);
 
   let discount = 0;
   let promo: Quote['promo'] = null;

@@ -792,7 +792,11 @@ export async function acceptVendorRequest(idOrNumber: string, vendorId: string) 
     const order = await tx.order.findUnique({ where: { id: orderId } });
     if (!order) throw notFound('Order');
     if (order.status === 'CANCELLED') throw conflict('Order was cancelled');
-    if (order.vendorId) throw conflict('Another laundry partner already accepted this order');
+    if (order.vendorId && order.vendorId !== vendorId) throw conflict('Another laundry partner already accepted this order');
+    if (order.vendorId === vendorId && order.vendorAcceptedAt) {
+      const existingVendor = await tx.vendor.findUnique({ where: { id: vendorId } });
+      return { vendor: existingVendor!, alreadyAccepted: true };
+    }
 
     const vendor = await tx.vendor.findUnique({ where: { id: vendorId } });
     if (!vendor) throw notFound('Vendor');
@@ -825,8 +829,10 @@ export async function acceptVendorRequest(idOrNumber: string, vendorId: string) 
       actorUserId: vendor.userId,
       meta: { vendorId, distanceKm: dist },
     });
-    return { vendor };
+    return { vendor, alreadyAccepted: false };
   });
+
+  if (accepted.alreadyAccepted) return loadOrder(orderId);
 
   const fullOrder = await broadcastOrder(orderId);
 
@@ -1042,7 +1048,7 @@ async function flagLateRiderSearches(now: Date) {
 let lastRetrySweep = 0;
 async function retryUnassignedRiderOrders(now: Date) {
   const nowMs = now.getTime();
-  if (nowMs - lastRetrySweep < 45_000) return;
+  if (nowMs - lastRetrySweep < 15_000) return;
   lastRetrySweep = nowMs;
 
   const retryCutoff = dayjs(now).subtract(10, 'second').toDate();
@@ -1051,23 +1057,28 @@ async function retryUnassignedRiderOrders(now: Date) {
 
   const pendingOrders = await prisma.order.findMany({
     where: {
-      status: 'PENDING_PICKUP',
-      pickupRiderId: null,
-      createdAt: { gte: staleOrderCutoff, lt: retryCutoff },
+      OR: [
+        { status: 'PENDING_PICKUP', pickupRiderId: null, createdAt: { gte: staleOrderCutoff, lt: retryCutoff } },
+        { status: 'READY', deliveryRiderId: null, updatedAt: { gte: staleOrderCutoff, lt: retryCutoff } },
+      ],
     },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true, orderNumber: true, createdAt: true },
-    take: 10,
+    orderBy: { updatedAt: 'desc' },
+    select: { id: true, orderNumber: true, status: true, createdAt: true, updatedAt: true },
+    take: 15,
   });
 
   for (const o of pendingOrders) {
+    const leg: RequestLeg = o.status === 'READY' ? 'DELIVERY' : 'PICKUP';
+    const kind: DispatchKind = RIDER_KIND[leg];
+    const legLabel = leg === 'DELIVERY' ? 'delivery' : 'pickup';
+
     const activeDispatch = await prisma.dispatch.findFirst({
-      where: { orderId: o.id, kind: 'RIDER_PICKUP', status: 'ACTIVE' },
+      where: { orderId: o.id, kind, status: 'ACTIVE' },
     });
     if (activeDispatch) continue;
 
     const dispatches = await prisma.dispatch.findMany({
-      where: { orderId: o.id, kind: 'RIDER_PICKUP' },
+      where: { orderId: o.id, kind },
       orderBy: { createdAt: 'desc' },
       take: 5,
     });
@@ -1079,31 +1090,31 @@ async function retryUnassignedRiderOrders(now: Date) {
     }
 
     if (dispatches.length < 5) {
-      logger.info({ orderId: o.id, orderNumber: o.orderNumber, attempt: dispatches.length + 1 }, 'dispatch: auto-retrying pickup rider search');
+      logger.info({ orderId: o.id, orderNumber: o.orderNumber, leg, attempt: dispatches.length + 1 }, 'dispatch: auto-retrying rider search');
       await addEvent(prisma, o.id, {
         type: 'DISPATCH',
-        title: 'Auto-retrying rider search',
+        title: `Auto-retrying ${legLabel} rider search`,
         description: `Re-checking for nearby available riders (attempt ${dispatches.length + 1})`,
       });
-      await startRiderDispatch(o.id, 'PICKUP', { includeRefused: true, restartActive: true }).catch((err) =>
-        logger.warn({ err, orderId: o.id }, 'auto-retry pickup dispatch failed'),
+      await startRiderDispatch(o.id, leg, { includeRefused: true, restartActive: true }).catch((err) =>
+        logger.warn({ err, orderId: o.id, leg }, 'auto-retry rider dispatch failed'),
       );
-    } else if (dayjs(o.createdAt).isBefore(escalationCutoff)) {
+    } else if (dayjs(leg === 'DELIVERY' ? o.updatedAt : o.createdAt).isBefore(escalationCutoff)) {
       const alreadyEscalated = await prisma.orderEvent.findFirst({
-        where: { orderId: o.id, type: 'DISPATCH_ESCALATED' },
+        where: { orderId: o.id, type: 'DISPATCH_ESCALATED', title: { contains: legLabel, mode: 'insensitive' } },
         select: { id: true },
       });
       if (!alreadyEscalated) {
         await addEvent(prisma, o.id, {
           type: 'DISPATCH_ESCALATED',
-          title: 'Rider search exhausted — escalated to admin',
-          description: `Order ${o.orderNumber} remained unassigned after 5 auto-retries.`,
+          title: `Rider ${legLabel} search exhausted — escalated to admin`,
+          description: `Order ${o.orderNumber} remained unassigned for ${legLabel} after 5 auto-retries.`,
         });
         await notifyAdmins({
-          title: 'CRITICAL: Rider Search Exhausted',
-          message: `Order ${o.orderNumber} placed over 10m ago has NO rider assigned after 5 auto-retries. Please assign manually!`,
+          title: `CRITICAL: Rider ${legLabel} Search Exhausted`,
+          message: `Order ${o.orderNumber} has NO ${legLabel} rider assigned after 5 auto-retries. Please assign manually!`,
           type: 'RIDER',
-          data: { orderId: o.id, critical: true },
+          data: { orderId: o.id, leg, critical: true },
         });
       }
     }

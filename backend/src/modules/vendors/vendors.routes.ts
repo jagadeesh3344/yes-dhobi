@@ -299,7 +299,10 @@ vendorsRouter.post(
     const vendor = await prisma.vendor.findUnique({ where: { id: req.user!.vendorId } });
     assertActive(vendor?.status ?? '');
     const o = await loadOrder(req.params.id!);
-    if (o.vendorId === req.user!.vendorId && o.vendorAcceptedAt) throw unprocessable('Order already accepted');
+    if (o.vendorId === req.user!.vendorId && o.vendorAcceptedAt) {
+      res.json({ ...serializeOrder(o, 'vendor'), isAccepted: true, isRiderBooked: o.deliveryRiderId != null });
+      return;
+    }
     const order = await acceptVendorRequest(o.id, req.user!.vendorId!);
     res.json({ ...serializeOrder(order, 'vendor'), isAccepted: true, isRiderBooked: order.deliveryRiderId != null });
   }),
@@ -389,7 +392,7 @@ vendorsRouter.post(
     // Reaching READY already kicks the search off; startRiderDispatch leaves a
     // running cascade alone, so this is safe whether it is first or second.
     // Awaited, so the shop's response always reflects a live search.
-    const notified = await startRiderDispatch(order.id, 'DELIVERY');
+    const notified = await startRiderDispatch(order.id, 'DELIVERY', { includeRefused: true });
     res.json({ ...serializeOrder(await loadOrder(order.id), 'vendor'), ridersNotified: notified, isRiderBooked: false });
   }),
 );

@@ -322,8 +322,42 @@ authRouter.post(
       req.body,
     );
     const phone = normalizePhone(body.mobileNumber);
-    const exists = await prisma.user.findUnique({ where: { phone_role: { phone, role: 'RIDER' } } });
-    if (exists) throw conflict('A rider account already exists for this number. Please login.');
+    const exists = await prisma.user.findUnique({
+      where: { phone_role: { phone, role: 'RIDER' } },
+      include: { rider: true },
+    });
+    if (exists) {
+      // Allow REJECTED or incomplete (PERSONAL_DETAILS / VEHICLE_DETAILS) riders to re-apply and update their name/details
+      const canReapply =
+        exists.rider &&
+        (exists.rider.onboardingStatus === 'REJECTED' ||
+          exists.rider.onboardingStatus === 'PERSONAL_DETAILS' ||
+          exists.rider.onboardingStatus === 'VEHICLE_DETAILS');
+      if (!canReapply) {
+        throw conflict('A rider account already exists for this number. Please login.');
+      }
+      const passwordHash = await bcrypt.hash(body.password, 10);
+      const updatedUser = await prisma.user.update({
+        where: { id: exists.id },
+        data: {
+          name: body.fullName,
+          email: body.email ?? exists.email,
+          passwordHash,
+          status: 'ACTIVE',
+          rider: {
+            update: {
+              dateOfBirth: body.dateOfBirth ?? exists.rider!.dateOfBirth,
+              zoneId: body.zoneId ?? exists.rider!.zoneId,
+              onboardingStatus: 'PERSONAL_DETAILS',
+            },
+          },
+        },
+        include: { rider: true },
+      });
+      const tokens = await issueTokens(updatedUser);
+      res.status(200).json({ ...tokens, user: publicUser(updatedUser), rider: updatedUser.rider });
+      return;
+    }
     const user = await prisma.user.create({
       data: {
         role: 'RIDER',

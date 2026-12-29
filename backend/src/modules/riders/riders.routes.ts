@@ -450,7 +450,7 @@ const verifyCategorySchema = z.object({
   code: z.string().optional(),
   weightKg: z.number().nonnegative().max(200).optional(),
   items: z.array(z.object({ code: z.string().min(1), quantity: z.number().nonnegative() })).optional(),
-  photos: z.array(z.string().min(1)).max(8).optional(),
+  photos: z.array(z.string().min(1)).max(100).optional(),
 });
 
 /** Rider uploads clothes photos, weighs/updates categories at doorstep, and triggers exact billing. */
@@ -463,7 +463,7 @@ ridersRouter.post(
         itemsCount: z.number().int().positive().optional(),
         note: z.string().max(300).optional(),
         photo: z.string().optional(),
-        photos: z.array(z.string().min(1)).max(12).optional(),
+        photos: z.array(z.string().min(1)).max(100).optional(),
         replacePhotos: z.boolean().optional(),
         categories: z.array(verifyCategorySchema).optional(),
       }),

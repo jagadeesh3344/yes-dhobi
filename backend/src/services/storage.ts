@@ -25,8 +25,59 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/png': 'png',
   'image/webp': 'webp',
   'image/heic': 'heic',
+  'image/heif': 'heic',
   'application/pdf': 'pdf',
 };
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.pdf': 'application/pdf',
+};
+
+function sniffMimeFromBuffer(buffer: Buffer, originalName?: string): string | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === '%PDF') {
+    return 'application/pdf';
+  }
+  if (buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('ascii').toLowerCase();
+    if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
+      return 'image/heic';
+    }
+  }
+  if (originalName) {
+    const ext = path.extname(originalName).toLowerCase();
+    if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext]!;
+  }
+  return null;
+}
 
 const ALLOWED_MIME = new Set(Object.keys(EXT_BY_MIME));
 const MAX_BYTES = env.MAX_UPLOAD_MB * 1024 * 1024;
@@ -51,9 +102,21 @@ function buildKey(folder: string, ext: string): string {
   return `${safeFolder}/${ymd}/${crypto.randomUUID()}.${ext}`;
 }
 
-export async function saveBuffer(buffer: Buffer, contentType: string, folder: string): Promise<StoredFile> {
-  const mime = contentType.toLowerCase().split(';')[0]!.trim();
-  if (!ALLOWED_MIME.has(mime)) throw badRequest(`Unsupported file type ${mime}. Allowed: JPG, PNG, WEBP, HEIC, PDF`);
+export async function saveBuffer(
+  buffer: Buffer,
+  contentType: string,
+  folder: string,
+  originalName?: string,
+): Promise<StoredFile> {
+  let mime = contentType.toLowerCase().split(';')[0]!.trim();
+  if (!ALLOWED_MIME.has(mime)) {
+    const sniffed = sniffMimeFromBuffer(buffer, originalName);
+    if (sniffed && ALLOWED_MIME.has(sniffed)) {
+      mime = sniffed;
+    } else {
+      throw badRequest(`Unsupported file type ${mime}. Allowed: JPG, PNG, WEBP, HEIC, PDF`);
+    }
+  }
   if (buffer.length > MAX_BYTES) throw badRequest(`File exceeds ${env.MAX_UPLOAD_MB}MB limit`);
 
   const key = buildKey(folder, EXT_BY_MIME[mime]!);

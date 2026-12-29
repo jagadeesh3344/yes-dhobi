@@ -21,7 +21,7 @@ uploadsRouter.post(
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     if (!files.length) throw badRequest('No files received. Send multipart/form-data with a `files` field.');
     const folder = typeof req.body?.folder === 'string' ? req.body.folder : `${req.user!.role.toLowerCase()}s/${req.user!.id}`;
-    const stored = await Promise.all(files.map((f) => saveBuffer(f.buffer, f.mimetype, folder)));
+    const stored = await Promise.all(files.map((f) => saveBuffer(f.buffer, f.mimetype, folder, f.originalname)));
     res.status(201).json({ data: stored });
   }),
 );

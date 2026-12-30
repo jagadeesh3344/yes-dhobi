@@ -211,13 +211,17 @@ async function rankVendors(
       return { id: v.id, distance, sameCity, connected, score: distance == null ? UNPINNED + load * 2 : distance + load * 2 };
     });
 
-  let candidates = scored
-    .filter((v) => (v.distance == null ? (v.sameCity || !order.city) : v.distance <= radiusKm))
-    .sort((a, b) => Number(b.connected) - Number(a.connected) || a.score - b.score);
+  // Only dispatch to vendors with an active socket connection so offline/closed
+  // shops never burn 50s each in the waterfall.
+  const online = scored.filter((v) => v.connected);
 
-  // Fallback: if distance filter excluded all active partners, keep available active partners sorted by score
-  if (candidates.length === 0 && scored.length > 0) {
-    candidates = scored.sort((a, b) => Number(b.connected) - Number(a.connected) || a.score - b.score);
+  let candidates = online
+    .filter((v) => (v.distance == null ? (v.sameCity || !order.city) : v.distance <= radiusKm))
+    .sort((a, b) => a.score - b.score);
+
+  // Fallback: if distance filter excluded all online partners, keep available online partners sorted by score
+  if (candidates.length === 0 && online.length > 0) {
+    candidates = online.sort((a, b) => a.score - b.score);
   }
 
   return candidates

@@ -7,6 +7,7 @@ import { distanceKm } from '../../lib/utils.js';
 import { requireCustomer } from '../../middleware/auth.js';
 import { buildQuote, validatePromotion } from '../../services/pricing.js';
 import {
+  canCustomerAddItems,
   cancellation,
   customerDeliveryOtpFor,
   customerPickupOtpFor,
@@ -17,7 +18,7 @@ import {
   serializeOrder,
   trackingSteps,
 } from '../../services/orders.js';
-import { createOrder, customerCancelOrder, rateOrder, statusWhere } from './orders.service.js';
+import { addOrderItems, createOrder, customerCancelOrder, rateOrder, statusWhere } from './orders.service.js';
 import { getSettings } from '../../services/settings.js';
 
 /** Customer-facing order endpoints (customer app). */
@@ -181,6 +182,7 @@ ordersRouter.get(
       paymentStatus: order.paymentStatus,
       canCancel: cancel.canCancel,
       cancelBlockedReason: cancel.reason,
+      canAddItems: canCustomerAddItems(order),
       map: {
         /** true once a rider is moving and we have a fix on them */
         live: Boolean(riderPoint) && !['DELIVERED', 'CANCELLED'].includes(order.status),
@@ -236,6 +238,15 @@ ordersRouter.post(
       .filter((x): x is NonNullable<typeof x> => x !== null);
     const quote = items.length ? await buildQuote({ items: items.map((i) => ({ code: i.code, quantity: i.quantity })), pickupDate: new Date(), customerId: req.user!.customerId }) : null;
     res.json({ items, addressId: o.addressId, isExpress: o.isExpress, unavailable: o.items.length - items.length, quote });
+  }),
+);
+
+ordersRouter.post(
+  '/:id/add-items',
+  asyncHandler(async (req, res) => {
+    const body = parseBody(z.object({ items: itemsSchema }), req.body);
+    const order = await addOrderItems(req.params.id!, req.user!.customerId!, body.items);
+    res.json(serializeOrder(order, 'customer'));
   }),
 );
 

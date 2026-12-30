@@ -224,6 +224,14 @@ export function deliveryOtpBlockedReason(o: { paymentStatus: PaymentStatus }): s
  * out what this particular rider earns on this order: `payout` carries both
  * legs, which is not something a rider can resolve on their own.
  */
+export function canCustomerAddItems(o: {
+  status: OrderStatus;
+  weightConfirmedAt: Date | null;
+  paymentStatus: PaymentStatus;
+}): boolean {
+  return ['PENDING_PICKUP', 'ASSIGNED'].includes(o.status) && o.weightConfirmedAt == null && o.paymentStatus !== 'PAID';
+}
+
 export function serializeOrder(o: FullOrder, viewer: Viewer, viewerRiderId?: string | null) {
   const activeRider = o.status === 'READY' || o.status === 'OUT_FOR_DELIVERY' || o.status === 'DELIVERED' ? o.deliveryRider : o.pickupRider;
   const base = {
@@ -315,6 +323,7 @@ export function serializeOrder(o: FullOrder, viewer: Viewer, viewerRiderId?: str
         // the app hides the Cancel button when this is false
         canCancel: c.canCancel,
         cancelBlockedReason: c.reason,
+        canAddItems: canCustomerAddItems(o),
       };
     }
     case 'vendor':

@@ -8,7 +8,7 @@ import { logger } from '../../lib/logger.js';
 import { buildQuote, type QuoteItemInput } from '../../services/pricing.js';
 import { getSettings } from '../../services/settings.js';
 import { notifyAdmins, notifyUser } from '../../services/notifications.js';
-import { addEvent, broadcastOrder, cancellation, loadOrder, transitionOrder } from '../../services/orders.js';
+import { addEvent, broadcastOrder, canCustomerAddItems, cancellation, loadOrder, transitionOrder } from '../../services/orders.js';
 import { startRiderDispatch } from '../../services/dispatch.js';
 
 export interface CreateOrderInput {
@@ -246,6 +246,104 @@ export async function createOrder(input: CreateOrderInput) {
   // find a rider first; the laundry partner search starts when a rider accepts
   startRiderDispatch(order.id, 'PICKUP').catch((err) => logger.warn({ err, orderId: order.id }, 'initial dispatch failed'));
 
+  return full;
+}
+
+export async function addOrderItems(orderId: string, customerId: string, additions: QuoteItemInput[]) {
+  const order = await loadOrder(orderId);
+  if (order.customerId !== customerId) throw notFound('Order');
+  if (!canCustomerAddItems(order)) {
+    throw unprocessable('Extra items can only be added before pickup verification or payment.');
+  }
+  if (!additions.length) throw unprocessable('Select at least one item to add.');
+
+  const existingCatalogIds = order.items
+    .map((i) => i.catalogItemId)
+    .filter((id): id is string => Boolean(id));
+  const catalogRows = existingCatalogIds.length
+    ? await prisma.catalogItem.findMany({
+        where: { id: { in: existingCatalogIds } },
+        select: { id: true, code: true },
+      })
+    : [];
+  const codeByCatalogId = new Map(catalogRows.map((c) => [c.id, c.code]));
+
+  const qtyByCode = new Map<string, number>();
+  for (const existing of order.items) {
+    const code = existing.catalogItemId ? codeByCatalogId.get(existing.catalogItemId) : undefined;
+    if (code) qtyByCode.set(code, (qtyByCode.get(code) ?? 0) + existing.quantity);
+  }
+  for (const add of additions) {
+    const addQty = Math.floor(Number(add.quantity));
+    if (addQty < 1) throw unprocessable('You can only add items (quantity must be at least 1).');
+    qtyByCode.set(add.code, (qtyByCode.get(add.code) ?? 0) + addQty);
+  }
+
+  const mergedInputs: QuoteItemInput[] = [...qtyByCode.entries()].map(([code, quantity]) => ({ code, quantity }));
+  const quote = await buildQuote({
+    items: mergedInputs,
+    isExpress: order.isExpress,
+    pickupDate: order.pickupDate,
+    promoCode: order.promoCode,
+    customerId,
+    paymentMethod: order.paymentMethod,
+  });
+
+  const serviceCategoryIds = [...new Set(quote.items.map((i) => i.serviceCategoryId))];
+  const addedSummary = additions.map((a) => `${a.code} x${Math.floor(a.quantity)}`).join(', ');
+
+  await prisma.$transaction(async (tx) => {
+    await tx.orderItem.deleteMany({ where: { orderId: order.id } });
+    await tx.orderItem.createMany({
+      data: quote.items.map((i) => ({
+        orderId: order.id,
+        catalogItemId: i.catalogItemId,
+        name: i.name,
+        serviceName: i.serviceName,
+        quantity: i.quantity,
+        unit: i.unit,
+        unitPrice: i.unitPrice,
+        lineTotal: i.lineTotal,
+      })),
+    });
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        itemsCount: quote.itemsCount,
+        itemsDescription: quote.itemsDescription,
+        serviceSummary: quote.serviceSummary,
+        serviceCategoryIds,
+        estimatedWeightKg: quote.estimatedWeightKg,
+        categoryWeights: quote.categoryBreakdown as unknown as Prisma.InputJsonValue,
+        subtotal: quote.subtotal,
+        surcharge: quote.surcharge,
+        deliveryFee: quote.deliveryFee,
+        discount: quote.discount,
+        tax: quote.tax,
+        total: quote.total,
+        estimatedTotal: quote.total,
+      },
+    });
+
+    await addEvent(tx, order.id, {
+      type: 'ORDER_ITEMS_ADDED',
+      title: 'Customer added extra items',
+      description: `Updated to ${quote.itemsCount} items (${quote.serviceSummary})`,
+      actorUserId: order.customer.userId,
+      meta: { added: addedSummary, itemsCount: quote.itemsCount },
+    });
+  });
+
+  const full = await broadcastOrder(order.id);
+  if (full.pickupRider) {
+    await notifyUser(full.pickupRider.userId, {
+      title: `Items updated on ${full.orderNumber}`,
+      message: `Customer added extra clothes (${full.itemsCount} items total). Photo allowance updated.`,
+      type: 'ORDER',
+      data: { orderId: full.id, itemsCount: full.itemsCount },
+    });
+  }
   return full;
 }
 
